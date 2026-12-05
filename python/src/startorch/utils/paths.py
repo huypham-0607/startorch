@@ -64,13 +64,18 @@ class CorpusPaths:
     raw: Path
     compact: Path
 
+    @property
+    def works_dir(self) -> Path:
+        """The folder holding every compacted Works parquet file, in nested partitions."""
+        return self.compact / "works"
+
     def works_glob(self) -> str:
         """Returns a glob matching every compacted Works parquet file.
 
         Returns:
             A recursive glob string, suitable for DuckDB's read_parquet.
         """
-        return str(self.compact / "works" / "**" / "*.parquet")
+        return str(self.works_dir / "**" / "*.parquet")
 
 
 @dataclass(frozen=True)

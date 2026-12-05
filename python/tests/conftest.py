@@ -321,13 +321,17 @@ def openalex_works() -> tuple[dict[int, str], dict[int, list[str] | None], dict[
     return titles, references, cases
 
 
-def write_openalex_parquet(path: Path, rows: list[tuple[int, str, list[str] | None]]) -> None:
+def write_openalex_parquet(
+    path: Path, rows: list[tuple[int | str, str, list[str] | None]], language: str = "en"
+) -> None:
     """Writes Works rows as one Parquet file, with the columns the pipeline reads.
 
     Args:
         path: The file to write; its folder is created if needed.
-        rows: (raw id, title, referenced_works) per work. Ids are written as
-            "W<raw id>", as in the corpus.
+        rows: (id, title, referenced_works) per work. An int id is written as
+            "W<id>", as in the corpus; a str id is written as given, so a test
+            can write a malformed one.
+        language: Every row's language column.
     """
     topic = pa.struct([
         ("display_name", pa.string()), ("subfield_display_name", pa.string()),
@@ -339,9 +343,9 @@ def write_openalex_parquet(path: Path, rows: list[tuple[int, str, list[str] | No
         ("referenced_works", pa.list_(pa.string())),
     ])
     table = pa.table({
-        "id": [f"W{raw_id}" for raw_id, _, _ in rows],
+        "id": [raw_id if isinstance(raw_id, str) else f"W{raw_id}" for raw_id, _, _ in rows],
         "title": [title for _, title, _ in rows],
-        "language": ["en"] * len(rows),
+        "language": [language] * len(rows),
         "topics": [[{"display_name": "Fluvial Geomorphology", "subfield_display_name": "Earth-Surface Processes",
                      "field_display_name": "Earth Sciences", "domain_display_name": "Physical Sciences"}]] * len(rows),
         "keywords": [[{"display_name": "Landforms"}]] * len(rows),
@@ -370,6 +374,12 @@ def openalex_profile(root: Path) -> Profile:
 def write_openalex():
     """The function that writes Works rows as Parquet, for tests that need their own corpus."""
     return write_openalex_parquet
+
+
+@pytest.fixture(scope="session")
+def make_openalex_profile():
+    """The function that returns an OpenAlex profile under a root: subset in root/works_subset, index in root/index."""
+    return openalex_profile
 
 
 @pytest.fixture(scope="session")

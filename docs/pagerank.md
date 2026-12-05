@@ -82,10 +82,11 @@ the graph code gets a variant that returns the matches and a mask.
 **Building the CSC within fixed memory.** The approach resembles SPIMI, but needs no k-way merge, because each
 temporary file covers its own range of cited papers:
 
-1. **Python, one corpus file at a time:** read, map and clean the references, then append each kept edge as a
-   `(cited, citing)` pair of `uint32`s to one of 256 temporary files, chosen by the cited paper's id range (equal
-   ranges of ⌈n/256⌉ ids). Memory stays flat: one file's references, plus the mapped lookup. The temporary files
-   take about 22.5 GB (estimate), and go in `graph/partial/`.
+1. **Python, one batch of rows at a time (100,000 works by default):** read, map and clean the references, then
+   append each kept edge as a `(cited, citing)` pair of `uint32`s to one of 256 temporary files, chosen by the cited
+   paper's id range (equal ranges of ⌈n/256⌉ ids). Memory stays flat: one batch's references, plus the mapped
+   lookup. Batches, not whole files, because a subset can be one large file (math-en's is 955 MB). The temporary
+   files take about 22.5 GB (estimate), and go in `graph/partial/`.
 2. **C++, one temporary file at a time, in id order:** read it, sort it by `(cited, citing)`, and append the citing
    ids to `sources.bin`. Count each cited paper's edges for `offsets.bin`, and each citing paper's edges for
    `out_degree.bin`. A repeated pair here means a cleaning bug, and fails the build.
@@ -346,7 +347,7 @@ Claude implements each phase; the user reviews and commits it before the next on
 | Phase | What | Main files | Tests |
 |---|---|---|---|
 | **1. Shared pieces and an OpenAlex fixture** | New folders and `[pagerank]` parameters in the config and `Profile`; move `FileHeader` to `utils/`; `graph_types.h`; the lookup variant that returns a mask; an OpenAlex fixture corpus with references | `project-config.toml`, `paths.py`, `doc_id_lookup.py`, `utils/file_header.h`, `index_format.h`, `python/tests/conftest.py` | Paths; the masked lookup; the lexical tests still pass unchanged |
-| **2. Extraction (Python)** | Read `id` and `referenced_works` one file at a time; map, clean and count; write the temporary files | `graph/extract.py` | Every cleaning case and failure on the fixture; memory stays flat on a larger synthetic input |
+| **2. Extraction (Python)** | Read `id` and `referenced_works` in batches of rows; map, clean and count; write the temporary files | `graph/extract.py` | Every cleaning case and failure on the fixture; memory stays flat on a larger synthetic input |
 | **3. CSC build (C++)** | Sort each temporary file; write `offsets`, `sources`, `out_degree` and the metadata last; remove stale files first | `graph_format.h`, `csc_builder.h/.cpp`, `bindings.cpp`, `startorch_cpp.pyi` | Against an in-memory build; uneven and empty files; a repeated pair fails |
 | **4. Graph reader, verifier, commands** | `graph_reader`; `verify_graph`; `build-graph` and `verify-graph` | `graph_reader.*`, `graph_verifier.*`, `graph/build_graph.py`, `graph/verify.py`, `cli.py` | One broken copy per check; end to end on the fixture; exit codes |
 | **5. PageRank (C++)** | The power method with threads, the run checks and the CSV log | `pagerank.h/.cpp`, `bindings.cpp` | Exact answers, edge cases, determinism, failures (§3.2) |
@@ -373,6 +374,52 @@ Claude implements each phase; the user reviews and commits it before the next on
     are built by `PostingBuilder`, so OpenAlex text extraction now has a test too. `write_openalex` lets later tests
     write their own corpora, for example with malformed ids. `test_openalex_fixture.py` checks that each case has
     the shape its name promises.
+  - Committed as `2bb1092`.
+- **Phase 2: implemented 2026-12-05, awaiting review.** `uv run pytest` 245 passed (44 new), `ctest` 266/266 (no
+  C++ change).
+  - **`graph/extract.py`:** `extract_references(profile)` reads `id` and `referenced_works` file by file through
+    DuckDB (4 threads, 2 GB limit), in batches of `batch_rows` works (100,000 by default), with the profile's filter
+    for an unmaterialized profile such as full-en. `profile_parquet_files` picks the same works as the tokenizer's
+    `profile_source`.
+  - **Order of the counts:** each reference is counted once, as the first that applies: outside, duplicate,
+    self-citation, kept. So a self-citation listed twice counts once as a duplicate and once as a self-citation.
+  - **Failures:** a malformed or null id (in `id` or inside `referenced_works`), a work not in the lookup, a work
+    read twice (in one file or across files), or a lookup paper never read. The lookup size is checked against
+    `MAX_NODE_COUNT` (2³²) before anything is written.
+  - **Bucket files** `bucket_NNNN.bin` in `graph/partial/`: `(cited, citing)` `uint32` pairs, every file created even
+    if empty. Stale bucket files are removed first, other files are left alone, and a failed run removes the files
+    it wrote. The result (`Extraction`) holds n, the lookup's end raw ids, the bucket width, files and pair counts,
+    and the `ReferenceCounts` for the report.
+  - **Memory:** one batch's arrays at a time, plus one byte per paper to catch a work read twice (346 MB on
+    full-en). The test measures growth with `tracemalloc` from 6,000 to 24,000 works, both as many files and as one
+    large file; a ratio of peaks could not catch a leak, because one batch's working arrays are about 20 times its
+    edges.
+  - **Tests** (`test_graph_extract.py`) compare edges and every count with a plain-Python cleaner written from
+    §1.1, and check that the batch size (1, 7 or 100,000 rows) does not change the result. Eight deliberate bugs,
+    one at a time (no deduplication, self-citations kept, outside not counted, every file's edges kept, no repeat
+    check, wrong bucket, no clean-up, a whole file read at once), each made at least one test fail.
+  - `CorpusPaths.works_dir` added, so extraction and `works_glob` name the corpus folder once.
+  - **math-en smoke run** (2026-12-05, in a 4 GB capped scope, output in `python/.tmp/pagerank/math-en/`, nothing
+    written under `/data`): 11.9 s; peak RSS 0.75 GiB, cgroup peak 1.24 GiB.
+
+    | Count | math-en |
+    |---|---|
+    | Papers (n) | 3,794,495 |
+    | With references | 1,893,279 (49.9%) |
+    | With kept edges | 1,705,012 |
+    | Dangling | 2,089,483 (55.1%), of which 188,267 only after cleaning |
+    | References | 37,298,596 |
+    | Outside math-en | 17,656,662 (47.3%) |
+    | Duplicates | 0 |
+    | Self-citations | 16,682 (0.04%) |
+    | Kept edges | 19,625,252 |
+
+    256 buckets of 14,823 ids: largest 233,135 pairs (1.8 MiB), 11 empty, 150 MiB in all. The empty buckets all
+    cover raw ids W6931… to W7100…, the W6…/W7… range that is mostly xpac: no paper there is cited from math-en.
+    That range is 870,095 papers (23% of math-en). No malformed or null id.
+    Largest in-degree 13,111; 2,396,519 papers never cited. A separate check (`python/.tmp/pagerank/check_extract.py`)
+    read the bucket files back (ranges, no repeated pair, no self-citation) and recomputed every count with plain
+    DuckDB SQL, sharing no code with the extractor: all eight counts match.
 
 ---
 

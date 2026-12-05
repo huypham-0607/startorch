@@ -26,6 +26,8 @@ MODULES = [
     "startorch.api.schemas",
     "startorch.ingest.fetch_data",
     "startorch.ingest.works_subset",
+    "startorch.graph",
+    "startorch.graph.extract",
     "startorch.lexical.build_posting",
     "startorch.lexical.doc_id_lookup",
     "startorch.lexical.search",
