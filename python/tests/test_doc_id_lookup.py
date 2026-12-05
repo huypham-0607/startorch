@@ -32,7 +32,8 @@ def lookup(lookup_path):
 # --- Layout -----------------------------------------------------------------
 
 def test_layout_is_a_header_then_the_sorted_raw_ids(lookup_path):
-    # Pinned exactly: other programs (C++ PageRank, for one) will read this file.
+    # Pinned exactly: every index, graph and score file on /data was built against this layout.
+    # Only Python reads it; C++ never sees raw ids (docs/pagerank.md §2).
     data = lookup_path.read_bytes()
     assert HEADER.size == 24
     assert HEADER.unpack(data[:HEADER.size]) == (MAGIC, LOOKUP_FORMAT_VERSION, 8, 0, len(RAW))
@@ -51,6 +52,41 @@ def test_round_trips_raw_and_mapped_ids(lookup):
 def test_unknown_raw_id_raises_key_error(lookup):
     with pytest.raises(KeyError):
         lookup.mapped_ids([5])
+
+
+def test_find_marks_ids_not_in_the_lookup(lookup):
+    # Below the first id, between ids, past the last, and repeats, in any order.
+    raw = [2**40, 5, 3, 2**41, 42, 1, 42, 999]
+    mapped, found = lookup.find_mapped_ids(raw)
+    assert found.tolist() == [True, False, True, False, True, False, True, False]
+    assert mapped.tolist() == [4, -1, 0, -1, 2, -1, 2, -1]
+    assert mapped.dtype == np.int64
+
+
+def test_find_agrees_with_mapped_ids_where_found(lookup):
+    raw = np.array([1000, 17, 2**40, 3, 42])
+    mapped, found = lookup.find_mapped_ids(raw)
+    assert found.all()
+    assert mapped.tolist() == lookup.mapped_ids(raw).tolist()
+
+
+@pytest.mark.parametrize("raw", [[], [7, 8, 9]])
+def test_find_with_nothing_found(lookup, raw):
+    mapped, found = lookup.find_mapped_ids(raw)
+    assert len(mapped) == len(found) == len(raw)
+    assert not found.any() and (mapped == -1).all()
+
+
+def test_find_in_an_empty_lookup_finds_nothing(tmp_path):
+    path = tmp_path / "empty.bin"
+    write_lookup(path, np.array([], dtype=np.int64), batches=1)
+    mapped, found = DocIdLookup(path).find_mapped_ids([3, 17])
+    assert not found.any() and mapped.tolist() == [-1, -1]
+
+
+def test_unknown_raw_ids_are_named_in_the_key_error(lookup):
+    with pytest.raises(KeyError, match=r"2 raw ids .*\[5, 6\]"):
+        lookup.mapped_ids([3, 5, 6])
 
 
 @pytest.mark.parametrize("mapped", [[len(RAW)], [-1], [0, len(RAW) + 7]])

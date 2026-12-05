@@ -39,6 +39,30 @@ HEADER = struct.Struct("<4sIIIQ")
 RAW_ID = np.dtype("<i8")
 
 
+def find_raw_ids(sorted_raw_ids: np.ndarray, raw_ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Maps raw ids to mapped ids by binary search, marking the ones not found.
+
+    For inputs that may hold ids outside the lookup, such as a paper's
+    references, which can point outside its profile.
+
+    Args:
+        sorted_raw_ids: Every raw id in the lookup, ascending, so each position
+            is that raw id's mapped id.
+        raw_ids: The raw ids to map, in any order. Sorting them first makes the
+            search's reads of a memory-mapped lookup more sequential.
+
+    Returns:
+        (mapped, found), both aligned with raw_ids. mapped is int64, and -1
+        where found is False.
+    """
+    raw_ids = np.asarray(raw_ids, dtype=RAW_ID)
+    mapped = np.searchsorted(sorted_raw_ids, raw_ids).astype(np.int64, copy=False)
+    found = mapped < len(sorted_raw_ids)
+    found[found] = sorted_raw_ids[mapped[found]] == raw_ids[found]
+    mapped[~found] = -1
+    return mapped, found
+
+
 def map_raw_ids(sorted_raw_ids: np.ndarray, raw_ids: np.ndarray) -> np.ndarray:
     """Maps raw ids to mapped ids by binary search over the sorted raw ids.
 
@@ -53,10 +77,9 @@ def map_raw_ids(sorted_raw_ids: np.ndarray, raw_ids: np.ndarray) -> np.ndarray:
     Raises:
         KeyError: If any raw id is not in the lookup.
     """
-    mapped = np.searchsorted(sorted_raw_ids, raw_ids)
-    found = mapped < len(sorted_raw_ids)
-    if not (found.all() and np.array_equal(sorted_raw_ids[mapped], raw_ids)):
-        missing = np.asarray(raw_ids)[~found | (sorted_raw_ids[np.minimum(mapped, len(sorted_raw_ids) - 1)] != raw_ids)]
+    mapped, found = find_raw_ids(sorted_raw_ids, raw_ids)
+    if not found.all():
+        missing = np.asarray(raw_ids)[~found]
         raise KeyError(f"{len(missing)} raw ids are not in the doc_id lookup, e.g. {missing[:5].tolist()}.")
     return mapped
 
@@ -228,3 +251,15 @@ class DocIdLookup:
             KeyError: If any raw id is not in the lookup.
         """
         return map_raw_ids(self._raw_ids, np.asarray(raw_ids, dtype=np.int64))
+
+    def find_mapped_ids(self, raw_ids) -> tuple[np.ndarray, np.ndarray]:
+        """Maps raw ids to dense mapped ids, marking the ones not in the lookup.
+
+        Args:
+            raw_ids: Raw ids, as any integer array-like.
+
+        Returns:
+            (mapped, found), both aligned with the input. mapped is int64, and
+            -1 where found is False.
+        """
+        return find_raw_ids(self._raw_ids, raw_ids)

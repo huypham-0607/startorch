@@ -18,19 +18,36 @@ token-stream = "token_stream"
 posting = "posting"
 partial = "posting/partial"
 query-result = "query_result"
+graph = "graph"                  # the citation graph (docs/pagerank.md §1.1)
+graph-partial = "graph/partial"  # the graph build's temporary files, deleted after a successful build
+pagerank = "pagerank"            # PageRank scores, their metadata and the iteration log (docs/pagerank.md §1.3)
 
 [files]
 lookup = "doc_ids.bin"           # lookup format 2 (doc_id_lookup.py); was doc_id_lookup.bin
+
+# PageRank defaults (docs/pagerank.md §1.4). A profile overrides any of them with
+# the same key in its own table.
+#   follow-prob     the probability of following a reference (1 - the teleport probability)
+#   tolerance       stop once the L1 change of the scores is at most this
+#   max-iterations  fail if the scores have not converged by then
+#   threads         threads for the power method; a placeholder until timed
+[pagerank]
+follow-prob = 0.5
+tolerance = 1e-10
+max-iterations = 50
+threads = 8
 
 # One table per profile.
 #   kind         "openalex" (a filter over the Works corpus) or "msmarco".
 #   filter       OpenAlex only: the DuckDB condition selecting the profile's works.
 #   materialize  OpenAlex only: copy matching works into works_subset/<profile>
 #                (small dev subsets), or read the corpus through the filter
-#                (large profiles, where a copy saves little: see docs/refractor.md).
+#                (large profiles, where a copy saves little).
 #   k1, b, block-size, split-size, mem-limit
 #                Index build parameters. Any left out take BuildParams' defaults
 #                (cpp/include/startorch/lexical/build_params.h).
+#   follow-prob, tolerance, max-iterations, threads
+#                PageRank parameters. Any left out take [pagerank]'s values.
 
 [profiles.math-en]
 kind = "openalex"

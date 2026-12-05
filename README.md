@@ -217,6 +217,12 @@ For the current design and the options under consideration, see [`docs/algorithm
 - Langville, A. and Meyer, C.  
   [*Deeper Inside PageRank*](https://www.stat.uchicago.edu/~lekheng/meetings/mathofranking/ref/langville.pdf)
 
+- Chen, P., Xie, H., Maslov, S. and Redner, S.  
+  [*Finding Scientific Gems with Google*](https://arxiv.org/abs/physics/0604130). Source for the planned PageRank damping factor of 0.5.
+
+- **CiteRank** — Walker, D., Xie, H., Yan, K.-K. and Maslov, S.  
+  [*Ranking Scientific Publications Using a Simple Model of Network Traffic*](https://arxiv.org/abs/physics/0612122)
+
 - Robertson, S. and Zaragoza, H.  
   [*The Probabilistic Relevance Framework: BM25 and Beyond*](https://www.staff.city.ac.uk/~sbrp622/papers/foundations_bm25_review.pdf)
 

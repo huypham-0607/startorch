@@ -2,6 +2,7 @@
 #define INDEX_FORMAT_H
 
 #include "startorch/lexical/index_types.h"
+#include "startorch/utils/file_header.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,15 +33,8 @@ namespace index_format {
     // files. Any layout change bumps it, and the engine rejects other values.
     inline constexpr std::uint32_t VERSION = 3;
 
-    // 16 bytes, so every array that follows starts 8-byte aligned and can be
-    // read in place from a memory mapping.
-    struct FileHeader {
-        char magic[4];
-        std::uint32_t version;
-        std::uint32_t element_size;  // bytes per element; catches a type change without a rebuild
-        std::uint32_t reserved;      // 0
-    };
-    static_assert(sizeof(FileHeader) == 16 && std::is_trivially_copyable_v<FileHeader>);
+    // The 16-byte header shared with the graph's files (utils/file_header.h).
+    using FileHeader = file_format::FileHeader;
 
     // One term. Its block count is the next record's first_block minus its
     // own, so term_index.bin ends with a sentinel record whose string_offset

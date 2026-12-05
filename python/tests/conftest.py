@@ -9,7 +9,8 @@ are skipped when it has not been built, so the rest of the suite runs anywhere.
 
 The fixture index covers the same code paths without /data: a tiny corpus is
 tokenized and built by the real pipeline into a temporary folder, once per test
-session. Index format changes leave the /data index unreadable until it is
+session. The OpenAlex fixture does the same for a small OpenAlex-kind subset
+with references, for the citation graph's tests. Index format changes leave the /data index unreadable until it is
 rebuilt; the fixture index is always built by the current code.
 """
 
@@ -19,6 +20,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from startorch import PostingBuilder, Profile, Searcher, load_config, profile, read_query_file
@@ -103,10 +106,35 @@ def fixture_corpus() -> dict[int, str]:
     return docs
 
 
-def fixture_profile(root: Path, collection: Path) -> Profile:
-    """Returns an MS MARCO-kind profile whose index lives under root, laid out like a real one."""
+def index_folders(root: Path) -> dict:
+    """Returns every Profile path field under one index root, laid out like a real profile's.
+
+    Query and result folders point at root itself, and DuckDB spills to root/spill.
+    """
     config = load_config()
     folders = config["folders"]
+    return dict(
+        index_root=root,
+        lookup_file=root / folders["lookup"] / config["files"]["lookup"],
+        token_dir=root / folders["token-stream"],
+        posting_dir=root / folders["posting"],
+        partial_dir=root / folders["partial"],
+        graph_dir=root / folders["graph"],
+        graph_partial_dir=root / folders["graph-partial"],
+        pagerank_dir=root / folders["pagerank"],
+        query_dir=root,
+        result_dir=root,
+        spill_dir=root / "spill",
+    )
+
+
+def default_pagerank_params() -> dict:
+    """Returns [pagerank]'s values from project-config.toml, keyed as Profile.pagerank_params is."""
+    return {key.replace("-", "_"): value for key, value in load_config()["pagerank"].items()}
+
+
+def fixture_profile(root: Path, collection: Path) -> Profile:
+    """Returns an MS MARCO-kind profile whose index lives under root, laid out like a real one."""
     return Profile(
         name="fixture",
         kind="msmarco",
@@ -114,15 +142,9 @@ def fixture_profile(root: Path, collection: Path) -> Profile:
         materialize=False,
         subset_dir=None,
         collection=collection,
-        index_root=root,
-        lookup_file=root / folders["lookup"] / config["files"]["lookup"],
-        token_dir=root / folders["token-stream"],
-        posting_dir=root / folders["posting"],
-        partial_dir=root / folders["partial"],
-        query_dir=root,
-        result_dir=root,
-        spill_dir=root / "spill",
         build_params=dict(FIXTURE_BUILD),
+        pagerank_params=default_pagerank_params(),
+        **index_folders(root),
     )
 
 
@@ -208,3 +230,170 @@ def fixture_bm25(fixture_searcher):
         return scores
 
     return score
+
+
+# --- The OpenAlex fixture ----------------------------------------------------
+
+# Raw ids of the subset's works: sparse, so mapped ids differ from raw ids, and
+# the last one above 2**32, as OpenAlex ids are (the largest is 7,166,003,519).
+OPENALEX_IDS = [1000 + 37 * i for i in range(29)] + [7_100_000_000]
+
+# Works that exist nowhere in the fixture: references to them stand for papers
+# outside the subset, or missing from the corpus. Both are dropped the same way.
+OPENALEX_OUTSIDE_IDS = (999, 2_500_000, 5_000_000_001)
+
+# A term that appears only in OPENALEX_RARE_ID's title.
+OPENALEX_RARE_TERM = "zeppelin"
+OPENALEX_RARE_ID = OPENALEX_IDS[11]
+
+
+@dataclass(frozen=True)
+class OpenAlexFixture:
+    """The OpenAlex fixture: a small materialized subset with references, and its profile.
+
+    Tests get it from the openalex_fixture fixture, which also builds its index
+    and lookup with the real pipeline.
+
+    Attributes:
+        profile: The fixture's profile: OpenAlex kind, materialized into a
+            temporary subset folder.
+        titles: Raw id -> title.
+        references: Raw id -> referenced_works exactly as written to Parquet:
+            OpenAlex ids as strings ("W123"), or None for a null list.
+        cases: The work that stands for each reference case, by name. Every
+            case in docs/pagerank.md §1.1 has one:
+            hub: cited by most other works.
+            cycle: the first of three works that cite each other in a ring.
+            duplicate: cites the same work twice.
+            self_citation: cites itself, as well as another work.
+            null_references: a null referenced_works.
+            empty_references: an empty referenced_works.
+            all_outside: every reference points outside the subset, so it
+                becomes dangling once they are dropped.
+            mixed: references inside and outside the subset, one outside id twice.
+            uncited: no work cites it.
+            large_id: the work whose raw id is above 2**32; it cites, and is cited.
+        outside_ids: Raw ids referenced but not in the subset.
+        rare_term: A term found only in rare_id's title.
+        rare_id: The work whose title holds rare_term.
+    """
+    profile: Profile
+    titles: dict[int, str]
+    references: dict[int, list[str] | None]
+    cases: dict[str, int]
+    outside_ids: tuple[int, ...]
+    rare_term: str
+    rare_id: int
+
+
+def openalex_works() -> tuple[dict[int, str], dict[int, list[str] | None], dict[str, int]]:
+    """Returns the fixture's titles, references and named cases, the same on every call."""
+    rng = random.Random(23)
+    ids = OPENALEX_IDS
+    w = lambda raw_id: f"W{raw_id}"
+    titles = {raw_id: " ".join(rng.choices(FIXTURE_WORDS, k=rng.randint(3, 8))) for raw_id in ids}
+    titles[OPENALEX_RARE_ID] = f"{OPENALEX_RARE_TERM} airship history"
+
+    cases = {
+        "hub": ids[0], "cycle": ids[1], "duplicate": ids[4], "self_citation": ids[5],
+        "null_references": ids[6], "empty_references": ids[7], "all_outside": ids[8], "mixed": ids[9],
+        "uncited": ids[28], "large_id": ids[-1],
+    }
+    special = {ids[1], ids[2], ids[3], *cases.values()}
+
+    # Ordinary works cite the hub and up to three earlier ordinary works.
+    references: dict[int, list[str] | None] = {}
+    ordinary = [raw_id for raw_id in ids if raw_id not in special]
+    for i, raw_id in enumerate(ordinary):
+        earlier = rng.sample(ordinary[:i], k=min(i, rng.randint(0, 3)))
+        references[raw_id] = [w(ids[0])] + [w(x) for x in earlier]
+
+    references[ids[0]] = [w(ids[2])]                                         # hub
+    references[ids[1]], references[ids[2]], references[ids[3]] = [w(ids[2])], [w(ids[3])], [w(ids[1])]  # cycle
+    references[ids[4]] = [w(ids[0]), w(ids[1]), w(ids[0])]                   # duplicate
+    references[ids[5]] = [w(ids[5]), w(ids[0])]                              # self_citation
+    references[ids[6]] = None                                                # null_references
+    references[ids[7]] = []                                                  # empty_references
+    references[ids[8]] = [w(x) for x in OPENALEX_OUTSIDE_IDS]                # all_outside
+    references[ids[9]] = [w(OPENALEX_OUTSIDE_IDS[0]), w(ids[0]), w(OPENALEX_OUTSIDE_IDS[0]), w(ids[-1])]  # mixed
+    references[ids[28]] = [w(ids[0]), w(ids[10])]                           # uncited: cites, never cited
+    references[ids[-1]] = [w(ids[0]), w(ids[3])]                            # large_id
+    return titles, references, cases
+
+
+def write_openalex_parquet(path: Path, rows: list[tuple[int, str, list[str] | None]]) -> None:
+    """Writes Works rows as one Parquet file, with the columns the pipeline reads.
+
+    Args:
+        path: The file to write; its folder is created if needed.
+        rows: (raw id, title, referenced_works) per work. Ids are written as
+            "W<raw id>", as in the corpus.
+    """
+    topic = pa.struct([
+        ("display_name", pa.string()), ("subfield_display_name", pa.string()),
+        ("field_display_name", pa.string()), ("domain_display_name", pa.string()),
+    ])
+    schema = pa.schema([
+        ("id", pa.string()), ("title", pa.string()), ("language", pa.string()),
+        ("topics", pa.list_(topic)), ("keywords", pa.list_(pa.struct([("display_name", pa.string())]))),
+        ("referenced_works", pa.list_(pa.string())),
+    ])
+    table = pa.table({
+        "id": [f"W{raw_id}" for raw_id, _, _ in rows],
+        "title": [title for _, title, _ in rows],
+        "language": ["en"] * len(rows),
+        "topics": [[{"display_name": "Fluvial Geomorphology", "subfield_display_name": "Earth-Surface Processes",
+                     "field_display_name": "Earth Sciences", "domain_display_name": "Physical Sciences"}]] * len(rows),
+        "keywords": [[{"display_name": "Landforms"}]] * len(rows),
+        "referenced_works": [refs for _, _, refs in rows],
+    }, schema=schema)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, path)
+
+
+def openalex_profile(root: Path) -> Profile:
+    """Returns an OpenAlex-kind profile materialized into root/works_subset, with its index under root/index."""
+    return Profile(
+        name="openalex-fixture",
+        kind="openalex",
+        filter="language = 'en'",
+        materialize=True,
+        subset_dir=root / "works_subset",
+        collection=None,
+        build_params=dict(FIXTURE_BUILD),
+        pagerank_params=default_pagerank_params(),
+        **index_folders(root / "index"),
+    )
+
+
+@pytest.fixture(scope="session")
+def write_openalex():
+    """The function that writes Works rows as Parquet, for tests that need their own corpus."""
+    return write_openalex_parquet
+
+
+@pytest.fixture(scope="session")
+def openalex_fixture(tmp_path_factory) -> OpenAlexFixture:
+    """Writes the OpenAlex fixture as a materialized subset, and builds its index once per session.
+
+    The works are shuffled across three Parquet files in nested folders, like
+    the real subset's updated_date=... partitions, so file order must not matter.
+    """
+    root = tmp_path_factory.mktemp("openalex_fixture")
+    titles, references, cases = openalex_works()
+    rows = [(raw_id, titles[raw_id], references[raw_id]) for raw_id in titles]
+    random.Random(29).shuffle(rows)
+    p = openalex_profile(root)
+    assert p.subset_dir is not None
+    for part, chunk in enumerate((rows[:10], rows[10:20], rows[20:])):
+        write_openalex_parquet(p.subset_dir / f"updated_date=2026-06-2{part}" / "part_0000.parquet", chunk)
+    PostingBuilder(p).build()
+    return OpenAlexFixture(
+        profile=p,
+        titles=titles,
+        references=references,
+        cases=cases,
+        outside_ids=OPENALEX_OUTSIDE_IDS,
+        rare_term=OPENALEX_RARE_TERM,
+        rare_id=OPENALEX_RARE_ID,
+    )

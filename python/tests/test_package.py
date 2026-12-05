@@ -4,6 +4,7 @@ Ported from the old script/smoke_test.py. Nothing here touches S3, DuckDB files
 or corpus data.
 """
 
+import copy
 import importlib
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from startorch import startorch_cpp
 from startorch.ingest.fetch_data import EntityIngestor, WorksIngestor
 from startorch.ingest.works_subset import WorksSubsetter
 from startorch.utils.duckdb import fetch_one
+from startorch.utils import paths
 from startorch.utils.paths import profile, profile_names
 
 MODULES = [
@@ -87,6 +89,9 @@ GOLDEN_PATHS = {
     ("full-en", "lookup_file"): "/data/scholar_rank/posting/full-en/lookup/doc_ids.bin",
     ("full-en", "token_dir"): "/data/scholar_rank/posting/full-en/token_stream",
     ("full-en", "partial_dir"): "/data/scholar_rank/posting/full-en/posting/partial",
+    ("full-en", "graph_dir"): "/data/scholar_rank/posting/full-en/graph",
+    ("full-en", "graph_partial_dir"): "/data/scholar_rank/posting/full-en/graph/partial",
+    ("full-en", "pagerank_dir"): "/data/scholar_rank/posting/full-en/pagerank",
     ("full-en", "query_dir"): "/data/scholar_rank/benchmark/data/full-en",
     ("full-en", "result_dir"): "/data/scholar_rank/benchmark/full-en/query_result",
     ("math-en", "subset_dir"): "/data/scholar_rank/data/works_subset/math-en",
@@ -107,6 +112,23 @@ def test_profile_build_parameters_and_materialize_flags():
     assert profile("msmarco").build_params == {"k1": 0.82, "b": 0.68}
     assert not profile("full-en").materialize
     assert profile("math-en").materialize
+
+
+PAGERANK_DEFAULTS = {"follow_prob": 0.5, "tolerance": 1e-10, "max_iterations": 50, "threads": 8}
+
+
+@pytest.mark.parametrize("name", profile_names())
+def test_every_profile_gets_the_pagerank_defaults(name):
+    # docs/pagerank.md §1.4. No profile overrides them today.
+    assert profile(name).pagerank_params == PAGERANK_DEFAULTS
+
+
+def test_a_profile_overrides_one_pagerank_parameter_and_keeps_the_rest(monkeypatch):
+    config = copy.deepcopy(paths.load_config())
+    config["profiles"]["full-en"]["follow-prob"] = 0.85
+    monkeypatch.setattr(paths, "load_config", lambda: config)
+    assert profile("full-en").pagerank_params == {**PAGERANK_DEFAULTS, "follow_prob": 0.85}
+    assert profile("math-en").pagerank_params == PAGERANK_DEFAULTS
 
 
 def test_unknown_profile_raises_key_error():

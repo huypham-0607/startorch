@@ -21,6 +21,11 @@ CONFIG_PATH = PROJECT_ROOT / "project-config.toml"
 # project-config.toml key -> startorch_cpp.build_index keyword.
 _BUILD_KEYS = {"k1": "k1", "b": "b", "block-size": "block_size", "split-size": "split_size", "mem-limit": "mem_limit"}
 
+# project-config.toml key -> PageRank keyword. Every key has a default in [pagerank].
+_PAGERANK_KEYS = {
+    "follow-prob": "follow_prob", "tolerance": "tolerance", "max-iterations": "max_iterations", "threads": "threads",
+}
+
 
 @cache
 def load_config() -> dict:
@@ -87,10 +92,15 @@ class Profile:
         token_dir: Folder of token_*.bin files, the C++ build's input.
         posting_dir: The finished index: posting files, block metadata, metadata.bin.
         partial_dir: SPIMI partial blocks, an intermediate of the build.
+        graph_dir: The citation graph, built from the same papers as the index.
+        graph_partial_dir: The graph build's temporary files.
+        pagerank_dir: PageRank scores, their metadata and the iteration log.
         query_dir: Benchmark query sets for this profile.
         result_dir: Benchmark results for this profile.
         spill_dir: DuckDB's spill directory for work that exceeds memory.
         build_params: The build_index keyword arguments this profile overrides.
+        pagerank_params: Every PageRank parameter, keyed by keyword: [pagerank]'s
+            values, with this profile's overrides applied.
     """
     name: str
     kind: str
@@ -103,10 +113,14 @@ class Profile:
     token_dir: Path
     posting_dir: Path
     partial_dir: Path
+    graph_dir: Path
+    graph_partial_dir: Path
+    pagerank_dir: Path
     query_dir: Path
     result_dir: Path
     spill_dir: Path
     build_params: dict = field(default_factory=dict)
+    pagerank_params: dict = field(default_factory=dict)
 
     @property
     def meta_path(self) -> Path:
@@ -184,8 +198,12 @@ def profile(name: str) -> Profile:
         token_dir=index_root / folders["token-stream"],
         posting_dir=posting_dir,
         partial_dir=index_root / folders["partial"],
+        graph_dir=index_root / folders["graph"],
+        graph_partial_dir=index_root / folders["graph-partial"],
+        pagerank_dir=index_root / folders["pagerank"],
         query_dir=_resolve(paths["query-root"]) / name,
         result_dir=_resolve(paths["benchmark-root"]) / name / folders["query-result"],
         spill_dir=_resolve(paths["spill"]),
         build_params={kw: table[key] for key, kw in _BUILD_KEYS.items() if key in table},
+        pagerank_params={kw: table.get(key, config["pagerank"][key]) for key, kw in _PAGERANK_KEYS.items()},
     )
