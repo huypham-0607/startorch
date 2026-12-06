@@ -62,6 +62,8 @@ set(STARTORCH_SOURCES
     src/lexical/index_reader.cpp
     src/lexical/index_verifier.cpp
     src/lexical/query_engine.cpp
+    src/graph/graph_format.cpp
+    src/graph/csc_builder.cpp
 )
 
 # Building a library startorch_core compiled from STARTORCH_SOURCES.
@@ -124,6 +126,9 @@ target_link_libraries(index_verifier_tests PRIVATE startorch_core GTest::gtest_m
 add_executable(graph_types_tests tests/graph/graph_types_tests.cpp)
 target_link_libraries(graph_types_tests PRIVATE startorch_core GTest::gtest_main)
 
+add_executable(csc_builder_tests tests/graph/csc_builder_tests.cpp)
+target_link_libraries(csc_builder_tests PRIVATE startorch_core GTest::gtest_main)
+
 pybind11_add_module(startorch_cpp python/bindings.cpp)
 target_link_libraries(startorch_cpp PRIVATE startorch_core)
 set_target_properties(startorch_cpp PROPERTIES
@@ -144,3 +149,4 @@ gtest_discover_tests(index_writer_tests)
 gtest_discover_tests(index_reader_tests)
 gtest_discover_tests(index_verifier_tests)
 gtest_discover_tests(graph_types_tests)
+gtest_discover_tests(csc_builder_tests)

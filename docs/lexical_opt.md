@@ -847,3 +847,6 @@ item. Do them in this order, because the first may change the limit we need.
   more than two thirds, but it changes results for queries that use those terms, so the change is no longer
   lossless. Not part of this plan.
 - **The optional `build-index` command** (§3.7): add it when an index-only rebuild is first needed.
+- **A reset step for `build-posting`,** like the graph's (`pagerank.md` decision 14): clear every file the
+  build and later steps produce, metadata first, before the tokenizer starts. Today the removal is spread over
+  `PostingBuilder.build()` and `build_index` (§7). Raised by the user on 2026-12-05; a separate, later change.

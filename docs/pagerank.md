@@ -30,6 +30,7 @@ Sizes for full-en use n = 345,897,793 papers (measured) and m ≈ 2.8B citations
 | 11 | **Commands:** `build-graph` and `compute-pagerank`, each verifying its own output; `verify-graph` and `verify-pagerank` for checking later, for example after a copy. |
 | 12 | **Memory caps for full-en runs:** 8 GB for `build-graph`, 16 GB for `compute-pagerank`, each in its own systemd scope. |
 | 13 | **xpac is ignored for now.** If needed later, `is_xpac` is added to the ingest pipeline at the next snapshot, not fetched by a one-off script. |
+| 14 | **Each command first resets everything it and later steps produce** (decided 2026-12-05): `build-graph` clears the graph, its temporary files and the scores; `compute-pagerank` clears the scores. Metadata goes first. The reset is the first step of each command, not a command of its own (§1.1, "Rebuilding"). The lexical build gets the same later, separately. |
 
 ---
 
@@ -108,9 +109,29 @@ and fails with a clear message if one is over a limit (for example 2 GiB); the f
 paper is not in full-en, duplicates, self-citations, edges kept, dangling papers (and how many became dangling
 through cleaning), uncited papers, and the largest in- and out-degree.
 
-**Rebuilding.** `build-graph` first removes `graph_meta.bin`/`.txt`, then the data files and anything in
-`graph/partial/`, so an interrupted build never leaves a graph that looks finished. There is no resume within a
-build: an interrupted build starts again. After the graph passes verification, `graph/partial/` is deleted.
+**Rebuilding (decision 14).** Each command starts with a reset, before it reads anything, that clears every file
+it and the later steps produce:
+
+| Reset | Clears, in this order |
+|---|---|
+| `reset_graph` (the first step of `build-graph`) | `graph_meta.bin`, then `pagerank_meta.bin`, then every other graph and score file, then the bucket files in `graph/partial/` |
+| `reset_pagerank` (the first step of `compute-pagerank`) | `pagerank_meta.bin`, then every other score file |
+
+- **Metadata first,** so a reset or build that stops at any point never leaves a graph or scores that look
+  finished.
+- **The scores go with the graph:** they are computed from it, and the quick id check (decision 3) cannot tell
+  when the graph changed but the lookup did not, for example after a change to the cleaning rules. After
+  `build-graph`, there are no scores until `compute-pagerank` runs. The server runs on copies, so this costs
+  nothing there.
+- **Files are removed by name, never as a whole folder,** so a wrong path in the config cannot delete anything
+  else. Other files in the folders are left alone, and the reset logs them.
+- **No resume within a build:** an interrupted build starts again.
+- **`build_csc` (C++) still removes the graph files itself** before it writes, so it is safe when called alone,
+  as the tests do.
+- After the graph passes verification, the bucket files are deleted.
+
+The resets live in `graph/reset.py`. They are not commands of their own; one can be added in a few lines if
+needed.
 
 ### 1.2 Power method
 
@@ -185,9 +206,10 @@ read. The ranking is the same as `x`'s, apart from float32 rounding. A paper's f
 tolerance, iteration cap, iterations run, the final `Δ`, `n·α`, `κ` (the median of the non-zero `a` values, used by
 the reranker), how many papers have `a > 0`, and the largest `a`.
 
-**Computing** runs in `double` and saves `float32`. Rerunning `compute-pagerank` first removes `pagerank_meta.bin`,
-writes the scores under a temporary name and renames them, and writes the metadata last. Rebuilding the graph does
-not touch the scores; rerun `compute-pagerank` afterwards.
+**Computing** runs in `double` and saves `float32`. `compute-pagerank` first runs `reset_pagerank` (§1.1,
+"Rebuilding"), writes the scores under a temporary name and renames them, and writes the metadata last.
+`iterations.csv` is cleared by the next run's reset, so a failed run's log stays until then. Rebuilding the graph
+clears the scores; run `compute-pagerank` afterwards.
 
 **Lookup at search time** memory-maps `pagerank.bin`: constant time per paper, but up to one disk read per candidate
 when cold. Candidates are read in id order. `MADV_RANDOM` is tested on the OptiPlex together with the index
@@ -253,9 +275,9 @@ table is in §1.4.
 
 | Command | What it does |
 |---|---|
-| `build-graph` | Extract and clean references (Python), build the CSC (C++), then run the graph verifier. Exits 1 if verification fails. Deletes `graph/partial/` on success |
+| `build-graph` | Reset the graph and the scores (§1.1), extract and clean references (Python), build the CSC (C++), then run the graph verifier. Exits 1 if verification fails. Deletes the bucket files on success |
 | `verify-graph` | The graph checks (§3.1). Never raises for a broken graph; exits 1 on failure |
-| `compute-pagerank` | Run PageRank on the finished graph, write the scores, then run the score verifier. Exits 1 on any failure |
+| `compute-pagerank` | Reset the scores, run PageRank on the finished graph, write the scores, then run the score verifier. Exits 1 on any failure |
 | `verify-pagerank` | The score checks (§3.1), without the graph, so it also works on the server |
 
 **Run the whole pipeline in one go** whenever the corpus or a profile's filter changes: `build-posting`, then
@@ -263,8 +285,8 @@ table is in §1.4.
 rare; the quick id check at load (decision 3) is a last guard.
 
 **Code:**
-- **Python:** `python/src/startorch/graph/`, with `extract.py` (reading and cleaning), `build_graph.py` and
-  `pagerank.py` (drivers), and `verify.py`.
+- **Python:** `python/src/startorch/graph/`, with `extract.py` (reading and cleaning), `reset.py` (the resets),
+  `build_graph.py` and `pagerank.py` (drivers), and `verify.py`.
 - **C++:** `cpp/{include/startorch,src,tests}/graph/`, with `graph_types.h` (`node_t = uint32_t`,
   `degree_t = uint32_t`, `edge_t = uint64_t`), `graph_format.h` (magics, the metadata structs), `csc_builder`, `graph_reader`,
   `graph_verifier`, `pagerank` and `score_file`.
@@ -322,7 +344,8 @@ lists. Its lookup is written by the real tokenizer code.
   fails.
 - **End to end:** `build-graph` then `compute-pagerank` on the fixture match a pure numpy PageRank, and both
   verifiers pass.
-- **Rebuilds:** an interrupted build leaves no `graph_meta.bin`; a rebuild leaves no leftover files.
+- **Rebuilds:** an interrupted build leaves no `graph_meta.bin`; a rebuild leaves no leftover files; `build-graph`
+  leaves no scores behind; each reset removes only its own files, by name.
 - **Commands:** exit codes and output.
 
 ### 3.3 Real data
@@ -349,9 +372,9 @@ Claude implements each phase; the user reviews and commits it before the next on
 | **1. Shared pieces and an OpenAlex fixture** | New folders and `[pagerank]` parameters in the config and `Profile`; move `FileHeader` to `utils/`; `graph_types.h`; the lookup variant that returns a mask; an OpenAlex fixture corpus with references | `project-config.toml`, `paths.py`, `doc_id_lookup.py`, `utils/file_header.h`, `index_format.h`, `python/tests/conftest.py` | Paths; the masked lookup; the lexical tests still pass unchanged |
 | **2. Extraction (Python)** | Read `id` and `referenced_works` in batches of rows; map, clean and count; write the temporary files | `graph/extract.py` | Every cleaning case and failure on the fixture; memory stays flat on a larger synthetic input |
 | **3. CSC build (C++)** | Sort each temporary file; write `offsets`, `sources`, `out_degree` and the metadata last; remove stale files first | `graph_format.h`, `csc_builder.h/.cpp`, `bindings.cpp`, `startorch_cpp.pyi` | Against an in-memory build; uneven and empty files; a repeated pair fails |
-| **4. Graph reader, verifier, commands** | `graph_reader`; `verify_graph`; `build-graph` and `verify-graph` | `graph_reader.*`, `graph_verifier.*`, `graph/build_graph.py`, `graph/verify.py`, `cli.py` | One broken copy per check; end to end on the fixture; exit codes |
+| **4. Graph reader, verifier, commands** | `graph_reader`; `verify_graph`; both resets; `build-graph` and `verify-graph` | `graph_reader.*`, `graph_verifier.*`, `graph/reset.py`, `graph/build_graph.py`, `graph/verify.py`, `cli.py` | One broken copy per check; each reset clears exactly its files, metadata first; end to end on the fixture; exit codes |
 | **5. PageRank (C++)** | The power method with threads, the run checks and the CSV log | `pagerank.h/.cpp`, `bindings.cpp` | Exact answers, edge cases, determinism, failures (§3.2) |
-| **6. Score file and commands** | Write `pagerank.bin` and its metadata, including `κ`; `verify_pagerank`; `compute-pagerank` and `verify-pagerank` | `score_file.*`, `graph/pagerank.py`, `graph/verify.py`, `cli.py` | Against numpy on the fixture; one broken copy per check; exit codes |
+| **6. Score file and commands** | Write `pagerank.bin` and its metadata, including `κ`; `verify_pagerank`; `compute-pagerank` (starting with `reset_pagerank`) and `verify-pagerank` | `score_file.*`, `graph/pagerank.py`, `graph/verify.py`, `cli.py` | Against numpy on the fixture; one broken copy per check; exit codes |
 | **7. Real data and hand-over** | math-en run and measurements (§3.3); the full-en memory check; the runbook; docs (`algorithm_design.md`, README, `CLAUDE.md`). The user runs full-en; then the sanity check | this document | Results recorded here |
 
 **Then stage 2,** reranking: its own design pass (§1.5), then a plan.
@@ -420,6 +443,50 @@ Claude implements each phase; the user reviews and commits it before the next on
     Largest in-degree 13,111; 2,396,519 papers never cited. A separate check (`python/.tmp/pagerank/check_extract.py`)
     read the bucket files back (ranges, no repeated pair, no self-citation) and recomputed every count with plain
     DuckDB SQL, sharing no code with the extractor: all eight counts match.
+  - Committed by the user.
+- **Phase 3: implemented 2026-12-05, awaiting review.** `ctest` 289/289 (23 new), `uv run pytest` 253 passed (8 new);
+  the new C++ tests are clean under ASan and UBSan.
+  - **`graph/graph_format.h`** (with a small `graph_format.cpp` for the metadata's write and read): format version
+    1, the file names, magics `STGO`/`STGS`/`STGD`/`STGM`, `ExtractionCounts` (the same fields as Python's
+    `ReferenceCounts`) and `GraphMetadata`. `graph_meta.bin` is a `FileHeader` plus one 112-byte record, all 8-byte
+    fields: n, m, the lookup's first and last raw ids, the extraction counts, and the build's own counts (dangling,
+    uncited, largest in- and out-degree). It is written under a temporary name and renamed. `graph_meta.txt` adds
+    papers with edges and the number that became dangling.
+  - **`graph/csc_builder.h/.cpp`,** `build_csc(input, out_dir)`. Python passes the bucket files in id order, the
+    bucket width, n, the two raw ids and the counts.
+    1. `validate_csc_input` checks everything before anything is deleted: n is 1 to 2³² (the limit is
+       inclusive); the files cover [0, n); every file exists, holds whole pairs and is at most `max_bucket_bytes`
+       (2 GiB by default; the message says to use more buckets); the raw ids are in order; and the counts agree
+       (papers = n, edges = pairs in the files, outside + duplicates + self-citations + edges = references).
+       A bad input raises `std::invalid_argument` (`ValueError` in Python) and leaves the old graph as it was.
+    2. Removes `graph_meta.bin` first, then the other graph files. Other files and the bucket files stay.
+    3. For each bucket: read it, rotate each pair into a 64-bit `(cited << 32) | citing` key and sort. Fail on a
+       pair outside the bucket's range, a citing id ≥ n, a self-citation or a repeated pair: each means a bug in
+       extraction. Write offsets and sources. Out-degrees are counted in memory (n × 4 bytes) and written at the
+       end. The out-degree overflow check cannot fire while repeats are rejected and n ≤ 2³²; it stays as a guard
+       and has no test.
+    4. Fails if extraction's `papers_with_edges` differs from the graph's non-dangling count. Then writes the
+       metadata.
+
+    A failed build removes the graph files it wrote and leaves the bucket files.
+  - **Bindings:** `startorch_cpp.build_csc` takes the counts as keyword arguments named like `ReferenceCounts`'s
+    fields, so the driver can pass `**asdict(counts)`, and releases the GIL. `read_graph_metadata`,
+    `GraphMetadata`, and a `graph_format` submodule (file names, `VERSION`, `MAX_NODE_COUNT`,
+    `DEFAULT_MAX_BUCKET_BYTES`). `extract.MAX_NODE_COUNT` now comes from C++, so there is one source.
+  - **Tests.** In C++ (`csc_builder_tests`): against an in-memory build on 60 random graphs (n from 2 to 301,
+    widths from 1 to above n, no edges to dense); one paper cited by all; no edges; n = 1; a cycle; each bad bucket
+    and bad input; the inclusive node limit; a rebuild; the metadata round trip and its rejections. In Python
+    (`test_graph_csc.py`): the OpenAlex fixture, extracted then built, matches numpy; the metadata matches the
+    extraction and the lookup; each named case has the expected degrees; the exceptions map to `ValueError` and
+    `RuntimeError`. Fourteen deliberate bugs, one at a time, were each caught (scratchpad only, not kept).
+  - **math-en** (from phase 2's bucket files, 4 GB capped scope, written to `python/.tmp/pagerank/math-en/graph/`):
+    the build took 1.1 s, with a peak RSS of 0.25 GiB. `python/.tmp/pagerank/smoke_csc.py` rebuilt the CSC with numpy:
+    offsets, sources, out-degrees and the counts all match. Dangling 2,089,483, uncited 2,396,519, largest in-degree
+    13,111 (both also match phase 2's SQL check), largest out-degree 1,036. Files: `sources.bin` 78.5 MB,
+    `offsets.bin` 30.4 MB, `out_degree.bin` 15.2 MB. At full-en's estimated 2.8B edges (143 times math-en), the
+    build should take a few minutes.
+  - **Raised in review (2026-12-05), decision 14:** each command first resets everything it and later steps
+    produce. `reset_graph` and `reset_pagerank` come in phase 4. `build_csc` keeps its own removal.
 
 ---
 

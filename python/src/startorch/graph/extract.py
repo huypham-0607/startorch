@@ -29,7 +29,7 @@ Typical usage example:
 
 Attributes:
     MAX_NODE_COUNT: The most papers a graph can hold: mapped ids are stored as
-        uint32. Must match MAX_NODE_COUNT in cpp/include/startorch/graph/graph_types.h.
+        uint32. Read from the C++ build (graph/graph_types.h), so both sides agree.
     PAIR: The numpy dtype of one bucket record: the cited paper's mapped id,
         then the citing paper's, little-endian uint32.
     BUCKET_PREFIX: The start of every bucket file's name.
@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from startorch._native import startorch_cpp
 from startorch.lexical.doc_id_lookup import DocIdLookup
 from startorch.utils.logger import get_logger
 from startorch.utils.paths import Profile, corpus_paths
@@ -59,7 +60,7 @@ logger = get_logger(__name__)
 # see them; treat the module as untyped rather than silencing each call.
 pc: Any = pyarrow.compute
 
-MAX_NODE_COUNT = 2**32
+MAX_NODE_COUNT = startorch_cpp.graph_format.MAX_NODE_COUNT
 PAIR = np.dtype([("cited", "<u4"), ("citing", "<u4")])
 BUCKET_PREFIX = "bucket_"
 DEFAULT_BUCKET_COUNT = 256

@@ -187,3 +187,148 @@ def verify_index(meta_path: _Path) -> VerifyReport:
         The report. A broken index is reported, never raised.
     """
     ...
+
+class graph_format:
+    """The citation graph's file names, format version and limits. A submodule at runtime.
+
+    Attributes:
+        VERSION: The graph format version every graph file carries.
+        OFFSETS: uint64[n + 1]: each cited paper's range in SOURCES.
+        SOURCES: uint32[m]: citing paper ids, ascending within each cited paper.
+        OUT_DEGREE: uint32[n]: each paper's references after cleaning.
+        META_BIN: The metadata, written last; read with read_graph_metadata.
+        META_TXT: A human-readable copy of the metadata, never read back.
+        MAX_NODE_COUNT: The most papers a graph can hold: 2**32, since ids are uint32.
+        DEFAULT_MAX_BUCKET_BYTES: build_csc's default limit on one bucket file.
+    """
+    VERSION: int
+    OFFSETS: str
+    SOURCES: str
+    OUT_DEGREE: str
+    META_BIN: str
+    META_TXT: str
+    MAX_NODE_COUNT: int
+    DEFAULT_MAX_BUCKET_BYTES: int
+
+class GraphMetadata:
+    """A citation graph's size, lookup ids and report (graph_meta.bin)."""
+    @property
+    def n(self) -> int:
+        """Papers: the lookup's size."""
+        ...
+    @property
+    def m(self) -> int:
+        """Edges."""
+        ...
+    @property
+    def first_raw_id(self) -> int:
+        """The lookup's first raw id."""
+        ...
+    @property
+    def last_raw_id(self) -> int:
+        """The lookup's last raw id."""
+        ...
+    @property
+    def files(self) -> int:
+        """Corpus files extraction read."""
+        ...
+    @property
+    def references(self) -> int:
+        """Reference ids read."""
+        ...
+    @property
+    def outside(self) -> int:
+        """References dropped: the cited paper is not in the profile."""
+        ...
+    @property
+    def duplicates(self) -> int:
+        """References dropped: listed again by the same paper."""
+        ...
+    @property
+    def self_citations(self) -> int:
+        """References dropped: a paper citing itself."""
+        ...
+    @property
+    def papers_with_references(self) -> int: ...
+    @property
+    def dangling(self) -> int:
+        """Papers with out-degree 0."""
+        ...
+    @property
+    def uncited(self) -> int:
+        """Papers with in-degree 0."""
+        ...
+    @property
+    def max_in_degree(self) -> int: ...
+    @property
+    def max_out_degree(self) -> int: ...
+    @property
+    def papers_with_edges(self) -> int: ...
+    @property
+    def became_dangling(self) -> int:
+        """Papers that listed references but kept none."""
+        ...
+
+def build_csc(
+    out_dir: _Path,
+    bucket_files: list[_Path],
+    bucket_width: int,
+    n: int,
+    first_raw_id: int,
+    last_raw_id: int,
+    *,
+    files: int,
+    papers: int,
+    papers_with_references: int,
+    papers_with_edges: int,
+    references: int,
+    outside: int,
+    duplicates: int,
+    self_citations: int,
+    edges: int,
+    max_bucket_bytes: int = ...,
+) -> GraphMetadata:
+    """Builds the citation graph's CSC files from extraction's bucket files.
+
+    Checks the input first. Then removes the graph files in out_dir (metadata
+    first), sorts one bucket at a time into offsets, sources and out-degrees,
+    and writes the metadata last. Releases the GIL while it runs.
+
+    Args:
+        out_dir: Folder for the graph files.
+        bucket_files: Extraction's bucket files, in id order.
+        bucket_width: Mapped ids per bucket.
+        n: Papers: the lookup's size.
+        first_raw_id: The lookup's first raw id, stored for the quick id check.
+        last_raw_id: The lookup's last raw id.
+        files: The ReferenceCounts fields, stored in the metadata and checked
+            against each other and the bucket files.
+        papers: See files.
+        papers_with_references: See files.
+        papers_with_edges: See files.
+        references: See files.
+        outside: See files.
+        duplicates: See files.
+        self_citations: See files.
+        edges: See files.
+        max_bucket_bytes: The largest bucket file accepted.
+
+    Returns:
+        The metadata written.
+
+    Raises:
+        ValueError: If the input is invalid; out_dir is untouched.
+        RuntimeError: If a bucket file holds a pair only an extraction bug
+            could produce (wrong bucket, id out of range, self-citation,
+            repeat), or a file cannot be read or written. The graph files
+            written are removed.
+    """
+    ...
+
+def read_graph_metadata(path: _Path) -> GraphMetadata:
+    """Reads a graph's graph_meta.bin.
+
+    Raises:
+        RuntimeError: If the file is missing, or not this graph format.
+    """
+    ...

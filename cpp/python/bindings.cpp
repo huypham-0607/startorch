@@ -8,6 +8,9 @@
 #include "startorch/lexical/index_reader.h"
 #include "startorch/lexical/index_verifier.h"
 #include "startorch/lexical/file_names.h"
+#include "startorch/graph/csc_builder.h"
+#include "startorch/graph/graph_format.h"
+#include "startorch/graph/graph_types.h"
 
 namespace py = pybind11;
 
@@ -119,5 +122,76 @@ PYBIND11_MODULE(startorch_cpp, m) {
         py::call_guard<py::gil_scoped_release>(),
         "Check a finished index against every invariant the engine relies on. "
         "Never raises for a broken index: problems are in the returned report."
+    );
+
+    // The citation graph (docs/pagerank.md).
+    auto gf = m.def_submodule("graph_format", "The citation graph's file names, format version and limits.");
+    gf.attr("VERSION") = graph_format::VERSION;
+    gf.attr("OFFSETS") = graph_format::OFFSETS;
+    gf.attr("SOURCES") = graph_format::SOURCES;
+    gf.attr("OUT_DEGREE") = graph_format::OUT_DEGREE;
+    gf.attr("META_BIN") = graph_format::META_BIN;
+    gf.attr("META_TXT") = graph_format::META_TXT;
+    gf.attr("MAX_NODE_COUNT") = MAX_NODE_COUNT;
+    gf.attr("DEFAULT_MAX_BUCKET_BYTES") = DEFAULT_MAX_BUCKET_BYTES;
+
+    using graph_format::GraphMetadata;
+    py::class_<GraphMetadata>(m, "GraphMetadata", "A citation graph's size, lookup ids and report (graph_meta.bin).")
+        .def_readonly("n", &GraphMetadata::n, "Papers: the lookup's size.")
+        .def_readonly("m", &GraphMetadata::m, "Edges.")
+        .def_readonly("first_raw_id", &GraphMetadata::first_raw_id, "The lookup's first raw id.")
+        .def_readonly("last_raw_id", &GraphMetadata::last_raw_id, "The lookup's last raw id.")
+        .def_readonly("files", &GraphMetadata::files, "Corpus files extraction read.")
+        .def_readonly("references", &GraphMetadata::references, "Reference ids read.")
+        .def_readonly("outside", &GraphMetadata::outside, "References dropped: the cited paper is not in the profile.")
+        .def_readonly("duplicates", &GraphMetadata::duplicates, "References dropped: listed again by the same paper.")
+        .def_readonly("self_citations", &GraphMetadata::self_citations, "References dropped: a paper citing itself.")
+        .def_readonly("papers_with_references", &GraphMetadata::papers_with_references)
+        .def_readonly("dangling", &GraphMetadata::dangling, "Papers with out-degree 0.")
+        .def_readonly("uncited", &GraphMetadata::uncited, "Papers with in-degree 0.")
+        .def_readonly("max_in_degree", &GraphMetadata::max_in_degree)
+        .def_readonly("max_out_degree", &GraphMetadata::max_out_degree)
+        .def_property_readonly("papers_with_edges", [](const GraphMetadata& meta) { return meta.n - meta.dangling; })
+        .def_property_readonly("became_dangling", &GraphMetadata::became_dangling,
+                               "Papers that listed references but kept none.");
+
+    // The counts are keyword arguments named like ReferenceCounts' fields, so
+    // Python can pass **dataclasses.asdict(counts).
+    const CscBuildInput csc_defaults;
+    m.def(
+        "build_csc",
+        [](const fs::path& out_dir, const std::vector<fs::path>& bucket_files, std::uint64_t bucket_width,
+           std::uint64_t n, std::int64_t first_raw_id, std::int64_t last_raw_id,
+           std::uint64_t files, std::uint64_t papers, std::uint64_t papers_with_references,
+           std::uint64_t papers_with_edges, std::uint64_t references, std::uint64_t outside,
+           std::uint64_t duplicates, std::uint64_t self_citations, std::uint64_t edges,
+           std::uint64_t max_bucket_bytes) {
+            CscBuildInput input;
+            input.bucket_files = bucket_files;
+            input.bucket_width = bucket_width;
+            input.n = n;
+            input.first_raw_id = first_raw_id;
+            input.last_raw_id = last_raw_id;
+            input.counts = {files, papers, papers_with_references, papers_with_edges, references,
+                            outside, duplicates, self_citations, edges};
+            input.max_bucket_bytes = max_bucket_bytes;
+            return build_csc(input, out_dir);
+        },
+        py::arg("out_dir"), py::arg("bucket_files"), py::arg("bucket_width"), py::arg("n"),
+        py::arg("first_raw_id"), py::arg("last_raw_id"), py::kw_only(),
+        py::arg("files"), py::arg("papers"), py::arg("papers_with_references"), py::arg("papers_with_edges"),
+        py::arg("references"), py::arg("outside"), py::arg("duplicates"), py::arg("self_citations"),
+        py::arg("edges"), py::arg("max_bucket_bytes") = csc_defaults.max_bucket_bytes,
+        py::call_guard<py::gil_scoped_release>(),
+        "Build the citation graph's CSC files in out_dir from extraction's bucket files. "
+        "A bad input raises ValueError with out_dir untouched; a bucket file only an "
+        "extraction bug could produce raises RuntimeError, and the files written are removed."
+    );
+
+    m.def(
+        "read_graph_metadata",
+        &graph_format::read_graph_metadata,
+        py::arg("path"),
+        "Read a graph's graph_meta.bin. Raises RuntimeError if it is missing or not this format."
     );
 }
