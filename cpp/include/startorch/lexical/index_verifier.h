@@ -3,28 +3,15 @@
 
 #include "startorch/lexical/index_types.h"
 #include "startorch/lexical/merge_inverted_blocks.h"
+#include "startorch/utils/verify_check.h"
 
 #include <filesystem>
 #include <string>
 #include <vector>
 
-/**
- * @brief One property verify_index checks, and how often it fails.
- *
- * A failure is counted once per term that breaks the property (once per file
- * for the load check and for posting bytes no term covers), so failures says
- * how much of the index is affected, and examples describes the first few.
- */
-struct VerifyCheck {
-    std::string name;                   // short id, e.g. "term order"
-    std::string description;            // the property, in a sentence
-    count_t failures = 0;
-    std::vector<std::string> examples;  // the first VERIFY_MAX_EXAMPLES failures
-
-    bool ok() const { return failures == 0; }
-};
-
-inline constexpr size_t VERIFY_MAX_EXAMPLES = 10;
+// VerifyCheck (utils/verify_check.h): failures are counted once per term that
+// breaks a property, once per file for the load check and for posting bytes no
+// term covers.
 
 /**
  * @brief What verify_index found. checks lists the checks that ran, in order;

@@ -332,3 +332,60 @@ def read_graph_metadata(path: _Path) -> GraphMetadata:
         RuntimeError: If the file is missing, or not this graph format.
     """
     ...
+
+class GraphVerifyReport:
+    """What verify_graph found."""
+    @property
+    def dir(self) -> Path: ...
+    @property
+    def loaded(self) -> bool:
+        """False if the graph did not load; then only the files check ran."""
+        ...
+    @property
+    def metadata(self) -> GraphMetadata:
+        """graph_meta.bin's contents; valid only when loaded."""
+        ...
+    @property
+    def checks(self) -> list[VerifyCheck]:
+        """The checks that ran, in order: files, offsets, sources, out-degrees, report.
+
+        Only files if the graph did not load; only files and offsets if the
+        offsets are broken.
+        """
+        ...
+    @property
+    def seconds(self) -> float: ...
+    @property
+    def ok(self) -> bool:
+        """True if the graph loaded and every check passed."""
+        ...
+
+def verify_graph(dir: _Path) -> GraphVerifyReport:
+    """Checks a finished citation graph against every property PageRank relies on.
+
+    One pass over each array. Releases the GIL while it runs. The lookup check
+    runs in Python (startorch.graph.verify).
+
+    Args:
+        dir: The graph folder, holding graph_meta.bin.
+
+    Returns:
+        The report. A broken graph is reported, never raised.
+    """
+    ...
+
+class score_format:
+    """The PageRank score files' names. A submodule at runtime.
+
+    Attributes:
+        SCORES: float32 authority scores, one per paper.
+        META_BIN: The score metadata, written last.
+        META_TXT: A human-readable copy of the metadata.
+        ITERATIONS: The per-iteration log.
+        TMP_SUFFIX: Added to a name while the file is written, before the rename.
+    """
+    SCORES: str
+    META_BIN: str
+    META_TXT: str
+    ITERATIONS: str
+    TMP_SUFFIX: str

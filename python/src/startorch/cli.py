@@ -1,7 +1,8 @@
 """The startorch command-line interface.
 
-Five commands: ingest, gen-works-subset, build-posting (tokenizer plus the C++
-index build), verify-index, and query. Every path and build parameter comes from
+Seven commands: ingest, gen-works-subset, build-posting (tokenizer plus the C++
+index build), verify-index, query, build-graph (the citation graph: reset,
+extraction, the C++ build and its verification) and verify-graph. Every path and build parameter comes from
 project-config.toml through startorch.utils.paths; this module only parses
 arguments and dispatches.
 
@@ -15,7 +16,7 @@ import sys
 
 from startorch import (
     EntityIngestor, PostingBuilder, Searcher, WorksSubsetter,
-    corpus_paths, get_logger, profile, profile_names, verify_profile,
+    build_graph, corpus_paths, get_logger, profile, profile_names, verify_graph_profile, verify_profile,
 )
 
 logger = get_logger(__name__)
@@ -83,6 +84,31 @@ def cmd_query(args: argparse.Namespace) -> None:
     result = Searcher(profile(args.profile)).search(args.query, args.k)
     for doc_id, score in result.hits:
         print(f"{doc_id} {score}")
+
+def cmd_build_graph(args: argparse.Namespace) -> None:
+    """Runs `build-graph`: resets, extracts, builds and verifies a profile's citation graph.
+
+    Prints the verification, and exits with 1 if it failed.
+
+    Args:
+        args: Parsed arguments, with profile.
+    """
+    result = build_graph(profile(args.profile))
+    print(result.extraction.counts.summary())
+    print(result.verification.summary())
+    if not result.ok:
+        sys.exit(1)
+
+def cmd_verify_graph(args: argparse.Namespace) -> None:
+    """Runs `verify-graph`: prints every check, and exits with 1 if any failed.
+
+    Args:
+        args: Parsed arguments, with profile.
+    """
+    result = verify_graph_profile(profile(args.profile))
+    print(result.summary())
+    if not result.ok:
+        sys.exit(1)
 
 def build_parser() -> argparse.ArgumentParser:
     """Builds the argument parser, with one subcommand per command.
@@ -164,6 +190,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Profile to query (Defaults to full-en)."
     )
     query_parser.set_defaults(func=cmd_query)
+
+    # build_graph
+    build_graph_parser = subparsers.add_parser(
+        "build-graph",
+        help="Build the citation graph from the corpus's references, then verify it; exits with 1 if it is invalid. "
+             "Clears the old graph and the PageRank scores first.",
+    )
+    build_graph_parser.add_argument(
+        "--profile",
+        required=True,
+        choices=profile_names("openalex"),
+        help="OpenAlex profile to build (see project-config.toml). Needs build-posting first, for the doc-id lookup."
+    )
+    build_graph_parser.set_defaults(func=cmd_build_graph)
+
+    # verify_graph
+    verify_graph_parser = subparsers.add_parser(
+        "verify-graph", help="Check a finished citation graph against its doc-id lookup; exits with 1 if anything fails."
+    )
+    verify_graph_parser.add_argument(
+        "--profile",
+        required=True,
+        choices=profile_names("openalex"),
+        help="Profile whose graph to check (see project-config.toml)."
+    )
+    verify_graph_parser.set_defaults(func=cmd_verify_graph)
 
     return parser
 

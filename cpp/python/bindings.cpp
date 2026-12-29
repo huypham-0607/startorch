@@ -11,6 +11,8 @@
 #include "startorch/graph/csc_builder.h"
 #include "startorch/graph/graph_format.h"
 #include "startorch/graph/graph_types.h"
+#include "startorch/graph/graph_verifier.h"
+#include "startorch/graph/score_format.h"
 
 namespace py = pybind11;
 
@@ -187,6 +189,30 @@ PYBIND11_MODULE(startorch_cpp, m) {
         "A bad input raises ValueError with out_dir untouched; a bucket file only an "
         "extraction bug could produce raises RuntimeError, and the files written are removed."
     );
+
+    py::class_<GraphVerifyReport>(m, "GraphVerifyReport", "What verify_graph found.")
+        .def_readonly("dir", &GraphVerifyReport::dir)
+        .def_readonly("loaded", &GraphVerifyReport::loaded, "False if the graph did not load; then only the files check ran.")
+        .def_readonly("metadata", &GraphVerifyReport::metadata, "graph_meta.bin's contents; valid only when loaded.")
+        .def_readonly("checks", &GraphVerifyReport::checks, "The checks that ran, in order.")
+        .def_readonly("seconds", &GraphVerifyReport::seconds)
+        .def_property_readonly("ok", &GraphVerifyReport::ok, "True if the graph loaded and every check passed.");
+
+    m.def(
+        "verify_graph",
+        &verify_graph,
+        py::arg("dir"),
+        py::call_guard<py::gil_scoped_release>(),
+        "Check a finished citation graph against every property PageRank relies on. "
+        "Never raises for a broken graph: problems are in the returned report."
+    );
+
+    auto sf = m.def_submodule("score_format", "The PageRank score files' names.");
+    sf.attr("SCORES") = score_format::SCORES;
+    sf.attr("META_BIN") = score_format::META_BIN;
+    sf.attr("META_TXT") = score_format::META_TXT;
+    sf.attr("ITERATIONS") = score_format::ITERATIONS;
+    sf.attr("TMP_SUFFIX") = score_format::TMP_SUFFIX;
 
     m.def(
         "read_graph_metadata",

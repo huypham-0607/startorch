@@ -12,32 +12,13 @@ Typical usage example:
     print(result.summary())
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from startorch._native import startorch_cpp
 from startorch.lexical.doc_id_lookup import DocIdLookup
+from startorch.utils.checks import Check, check_lines
 from startorch.utils.paths import Profile
-
-
-@dataclass(frozen=True)
-class Check:
-    """One check's outcome, from C++ or from this module.
-
-    Attributes:
-        name: Short id, e.g. "term order".
-        description: The property, in a sentence.
-        failures: How many terms or files break it.
-        examples: The first few failures, described.
-    """
-    name: str
-    description: str
-    failures: int
-    examples: list[str] = field(default_factory=list)
-
-    @property
-    def ok(self) -> bool:
-        return self.failures == 0
 
 
 @dataclass(frozen=True)
@@ -66,15 +47,7 @@ class Verification:
                 f"  {r.term_count:,} terms, {r.block_count:,} blocks, N = {r.n_docs:,}, "
                 f"{r.posting_file_count:,} posting files; checked in {r.seconds:.1f} s"
             )
-        width = max(len(check.name) for check in self.checks)
-        for check in self.checks:
-            if check.ok:
-                lines.append(f"  ok      {check.name:<{width}}  {check.description}")
-                continue
-            lines.append(f"  FAILED  {check.name:<{width}}  {check.description} ({check.failures:,} failures)")
-            lines += [f"            {example}" for example in check.examples]
-            if check.failures > len(check.examples):
-                lines.append(f"            ... and {check.failures - len(check.examples):,} more")
+        lines += check_lines(self.checks)
         if not r.loaded:
             lines.append("  The index did not load, so nothing else was checked.")
         failed = sum(not check.ok for check in self.checks)
@@ -118,7 +91,7 @@ def verify_profile(p: Profile) -> Verification:
         Every check's outcome. A broken index is reported, never raised.
     """
     report = startorch_cpp.verify_index(p.meta_path)
-    checks = [Check(c.name, c.description, c.failures, list(c.examples)) for c in report.checks]
+    checks = [Check.from_cpp(c) for c in report.checks]
     if report.loaded:
         checks.append(check_lookup(p.lookup_file, report.n_docs))
     return Verification(p.meta_path, report, checks)

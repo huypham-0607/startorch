@@ -14,10 +14,7 @@ namespace fs = std::filesystem;
 using index_format::TermRecord;
 
 namespace {
-    void fail(VerifyCheck& check, std::string message) {
-        if (check.examples.size() < VERIFY_MAX_EXAMPLES) check.examples.push_back(std::move(message));
-        ++check.failures;
-    }
+    void fail(VerifyCheck& check, std::string message) { record_failure(check, std::move(message)); }
 
     // Printable ASCII as is, every other byte as \xNN: a message must be valid
     // UTF-8 for Python, and a corrupt or cut-off term may not be.

@@ -3,7 +3,7 @@
 Global PageRank over the full-en citation graph: a one-time offline computation that gives every full-en paper an
 authority score, later combined with BM25 when reranking search results.
 
-**Status:** design complete, implementation not started. Drafted by the user, reviewed and completed together
+**Status:** design complete; implementation in progress (§4). Drafted by the user, reviewed and completed together
 (2026-11-28 to 2026-12-05). The work has two stages:
 
 1. **Graph and PageRank** (this document's plan, §4): build the citation graph, compute the scores, check them.
@@ -487,6 +487,44 @@ Claude implements each phase; the user reviews and commits it before the next on
     build should take a few minutes.
   - **Raised in review (2026-12-05), decision 14:** each command first resets everything it and later steps
     produce. `reset_graph` and `reset_pagerank` come in phase 4. `build_csc` keeps its own removal.
+  - Committed by the user as `698e9a7`.
+- **Phase 4: implemented 2026-12-29, awaiting review.** `ctest` 312/312 (23 new), `uv run pytest` 274 passed
+  (21 new); the graph tests are clean under ASan and UBSan.
+  - **`graph/graph_reader.h/.cpp`:** `GraphReader(dir)` reads `graph_meta.bin` (n must be 1 to 2³²) and maps the
+    three arrays. It checks each file's magic, version, element size, reserved field and element count against n
+    and m, and does not scan the data. PageRank will use it in phase 5.
+  - **`graph/graph_verifier.h/.cpp`:** `verify_graph(dir)` runs the five C++ checks of §3.1: files, offsets,
+    sources, out-degrees, and report (the metadata's counts against a recount, and extraction's counts adding up).
+    The checks after offsets read each paper's range, so **they run only if the offsets pass.** Otherwise one bad
+    offset would show up as failures in every later check.
+  - **`graph/verify.py`:** `verify_graph_profile(p)` adds the lookup check as check 2: the lookup must open and
+    have the graph's n and first and last raw ids. The summary prints like `verify-index`'s.
+  - **`graph/reset.py`:** `reset_graph` and `reset_pagerank` (decision 14). Each removes its files by name, each
+    with its `.tmp` name, metadata first; it removes the partial folder only if that leaves it empty, and logs
+    other files without removing them. The PageRank file names are in a new C++ header,
+    `graph/score_format.h` (names only; phase 6 adds the layout), bound as `startorch_cpp.score_format`.
+  - **`graph/build_graph.py`:** `build_graph(p)` rejects a non-OpenAlex profile before any reset. Then it runs
+    the reset, extraction (logging bucket sizes: count, total, largest, smallest, mean, empty), `build_csc`
+    and verification. The bucket files are deleted only if the graph is valid. A failed verification is returned,
+    not raised.
+  - **CLI:** `build-graph --profile` prints the counts and the verification, and `verify-graph --profile` prints
+    the verification. Both take only OpenAlex profiles and exit 1 if the graph is invalid.
+  - **Two moves, neither changing behavior**, so graph code does not import lexical code. `VerifyCheck` moved
+    from `lexical/index_verifier.h` to `utils/verify_check.h`, with a `record_failure` helper. Python's `Check`
+    and the summary's per-check lines moved to `utils/checks.py`. The lexical verifier's tests pass unchanged.
+  - **Tests.** In C++: `graph_reader_tests` (10: the arrays, no edges, each load failure) and `graph_verifier_tests`
+    (13: one copy per check broken on disk, with only that check failing by the expected count). An
+    out-of-range or self-cited source also changes out-degrees, so those two tests check only the sources count.
+    The builder's helpers moved to `tests/graph/test_graph_builder.h`, which all three test files share. In
+    Python, `test_build_graph.py` covers both resets (what they remove, metadata first, other files kept); the
+    driver (valid graph, buckets removed, scores cleared, rebuild leaves nothing behind, interruption leaves no
+    `graph_meta.bin`, an invalid graph keeps its buckets, MS MARCO rejected before any reset); the lookup check
+    (size, end ids, unreadable); the summaries; and the exit codes. Seventeen deliberate bugs in the reader and
+    verifier, one at a time: 16 caught at first, and a test for the metadata's `dangling` field closed the gap.
+  - **math-en** (`python/.tmp/pagerank/smoke_build_graph.py`, 4 GB capped scope, folders redirected to
+    `python/.tmp/pagerank/math-en/pipeline/`, nothing written under `/data`): valid in 13.1 s (extraction 11.9,
+    CSC 1.1, verification 0.1), peak RSS 0.79 GiB, cgroup peak 1.27 GiB, bucket files removed. The files are
+    byte-identical to phase 3's math-en graph.
 
 ---
 

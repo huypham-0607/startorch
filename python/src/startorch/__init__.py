@@ -16,6 +16,8 @@ from .lexical.build_posting import PostingBuilder
 from .lexical.doc_id_lookup import DocIdLookup
 from .lexical.search import Searcher, SearchResult, read_query_file
 from .lexical.verify import verify_profile
+from .graph.build_graph import build_graph
+from .graph.verify import verify_graph_profile
 
 # The package ships py.typed, so type checkers treat only these names as
 # exported; anything imported above but left out here is private.
@@ -30,4 +32,5 @@ __all__ = [
     "DocIdLookup",
     "Searcher", "SearchResult", "read_query_file",
     "verify_profile",
+    "build_graph", "verify_graph_profile",
 ]
