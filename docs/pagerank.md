@@ -364,6 +364,109 @@ lists. Its lookup is written by the real tokenizer code.
 4. **Sanity check:** the top papers by `a`, compared with in-degree and OpenAlex's `cited_by_count`. They will not
    match exactly, because `cited_by_count` also counts papers outside full-en.
 
+**Results so far (phase 7, 2026-12-30):**
+
+- **math-en,** the whole pipeline in one go (`python/.tmp/pagerank/phase7_math_en.py`, each step in its own 4 GB
+  scope, folders in `python/.tmp/pagerank/math-en/phase7/`): `build-graph` valid in 13.7 s (extraction 12.5, CSC
+  1.1, verification 0.1), peak RSS 0.72 GiB, scope peak 1.16 GiB; `compute-pagerank` valid in 0.4 s, peak RSS
+  0.30 GiB. Files byte-identical to phases 4 and 6.
+- **math-en sanity check** (`python/.tmp/pagerank/sanity_check.py`): the top 15 by `a` are classic mathematics
+  references (Kato's *Perturbation Theory for Linear Operators*, Stein's *Singular Integrals*, *Handbook of
+  Mathematical Functions*, Billingsley's *Convergence of Probability Measures*, Tibshirani's lasso paper), all
+  within the 42 most-cited in math-en; none is a W6…/W7… record. The top 1,000 by `a` and by in-degree share 677
+  papers; log `a` and log in-degree correlate at 0.86.
+- **full-en memory check** (`python/.tmp/pagerank/fullen_memory_check.py`, the real extractor with the full-en
+  lookup over 24, then 100, files spread through the 2,446, each in an 8 GB scope; with the user's OK):
+
+  | | 24 files | 100 files |
+  |---|---|---|
+  | Peak RSS (with the 2.8 GiB lookup mapped) | 3.97 GiB | 3.99 GiB |
+  | Seconds per file | 0.81 | 0.66 |
+  | References outside full-en | 6.1% | 6.2% |
+  | Duplicates | 0 | 0 |
+  | Projected: extraction | 33 min | 27 min |
+  | Projected: m | 2.68B | 2.54B |
+  | Projected: bucket files | 19.9 GiB | 18.9 GiB |
+  | Projected: largest bucket | 0.41 GiB | 0.46 GiB |
+
+  **Peak memory does not grow with the number of files:** it passes. The largest bucket is far under the 2 GiB
+  limit, so the CSC build should need about 3 GB (one bucket and its sort keys, plus n out-degrees, 1.4 GB).
+  Projected graph: `sources.bin` 10.2 to 10.7 GB, 14.3 to 14.8 GB in all.
+
+### 3.4 Runbook: full-en
+
+The user runs every step; each writes only under `/data/scholar_rank/posting/full-en/graph/` and `.../pagerank/`,
+which do not exist yet, so nothing is overwritten. The lexical index is only read. Commands run from `python/`.
+Times are estimates from §3.3.
+
+**0. Before starting.**
+- Branch `pagerank` with every phase committed, `cmake --build build` run from `cpp/`, and `ctest` and
+  `uv run pytest` green.
+- `uv run startorch verify-index --profile full-en` passes: the graph maps through that index's lookup.
+- `df -h /data`: at least 40 GB free (416 GB on 2026-12-30). `free -g`: at least 18 GB available, for the 16 GB
+  scope in step 2. Close other heavy jobs; VS Code can stay open.
+- Logs go in `.tmp/pagerank/full-en/`. Each command runs through `.tmp/pagerank/capped.sh <limit> <log> <command>`,
+  which runs it in its own memory-capped scope, saves its output to the log, and ends with its exit code and the
+  scope's peak memory. The peak includes page cache, so one near the limit is normal. An OOM kill stops the
+  whole scope: exit 137 or 143 ("Killed" or "Terminated"), with no peak line. (A wrapper script, because
+  `systemd-run` substitutes `$` variables in an inline `bash -c` command.)
+
+  ```bash
+  L=.tmp/pagerank/full-en      # set it again in any new shell
+  ```
+
+**1. `build-graph`** (about 35 to 40 minutes: extraction 27 to 33, CSC a few, verification about a minute). Cap
+8 GB (decision 12).
+
+```bash
+bash .tmp/pagerank/capped.sh 8G $L/build_graph.log uv run startorch build-graph --profile full-en
+```
+
+Expect "The graph is valid." and exit 0. In the output: m about 2.5 to 2.7 billion, about 6% of references
+outside full-en, a bucket line whose largest file is about 0.4 to 0.5 GiB, and `graph/partial/` removed.
+- **Exit 1** (verification failed): the bucket files stay in `graph/partial/` for debugging. Send the log.
+- **An exception** (a malformed id, a work not in the lookup, a bucket over 2 GiB): nothing usable is left; the
+  message says what to fix. Send the log.
+- **Killed or Terminated (137 or 143):** rerun with `12G` and note it.
+
+**2. `compute-pagerank`** (estimated a few minutes to about 15: at most 35 iterations, each logged with its time).
+Cap 16 GB (decision 12).
+
+```bash
+bash .tmp/pagerank/capped.sh 16G $L/compute_pagerank.log uv run startorch compute-pagerank --profile full-en
+```
+
+Expect "PageRank converged in N iterations" with N at most 35, then "The scores are valid." and exit 0. The
+run's "peak memory" line counts the graph's mapped pages too. Each iteration's row is in
+`pagerank/iterations.csv`; a ratio near 0.5 throughout is right.
+- **"did not converge"** or a failed run check: nothing but `iterations.csv` is written. Send the log and the CSV.
+- **Slow iterations** (well over a minute each): the 16 GB cap leaves about 10 GB for the 14.5 GB graph, so part of
+  `sources.bin` is re-read from disk every iteration. Rerunning with `24G` shows whether that is the cause.
+
+**3. Thread timing** (optional, about 5 minutes; only speed differs, never the scores):
+
+```bash
+bash .tmp/pagerank/capped.sh 16G $L/threads.log uv run python .tmp/pagerank/thread_timing.py full-en 4 8 12 16
+```
+
+Sets `threads` in `[pagerank]` (now 8, a placeholder).
+
+**4. Sanity check** (a few minutes, mostly a scan of the corpus for `cited_by_count`):
+
+```bash
+bash .tmp/pagerank/capped.sh 8G $L/sanity.log uv run python .tmp/pagerank/sanity_check.py full-en --top 50
+```
+
+The top papers should be heavily cited, well-known works, most of them high in the in-degree ranking, and few
+W6…/W7… records. The table is saved as `.tmp/pagerank/full-en/top.csv`.
+
+**5. Hand back** the logs in `$L`, plus `graph/graph_meta.txt`, `pagerank/pagerank_meta.txt` and
+`pagerank/iterations.csv`. Claude records the numbers in §3.3 and §5, sets `threads` with the user, and updates
+the README and `algorithm_design.md`. Then stage 2 (reranking, §1.5) gets its design pass.
+
+**Later, after copying to a server:** `verify-graph` (if the graph was copied) and `verify-pagerank` there. The
+server needs only `pagerank/` and the index; the graph stays on the workstation.
+
 ---
 
 ## 4. Implementation plan
@@ -632,22 +735,30 @@ Claude implements each phase; the user reviews and commits it before the next on
     largest `a` 736.8. Non-zero `a` quantiles: 10% 0.025, 90% 1.3, 99% 8.8, 99.9% 40.9. The top 15 by `a` are all
     within the 42 most-cited; 677 of the top 1,000 by `a` are in the top 1,000 by in-degree; log `a` and log
     in-degree correlate at 0.86 over cited papers.
+  - Committed by the user.
+- **Phase 7: in progress (2026-12-30).** No code change to the package; helpers in `python/.tmp/pagerank/`.
+  - **Done:** math-en's whole pipeline in one go, the math-en sanity check, and the full-en memory check (24 and
+    100 files: passes), all in §3.3; the full-en runbook (§3.4) with its helpers, each tested on math-en:
+    `capped.sh` (capped scope, log, exit code, scope peak), `thread_timing.py` and `sanity_check.py`.
+  - **Waiting on the user's full-en run** (§3.4). Then: its numbers in §3.3 and §5, `threads` in `[pagerank]`,
+    the README and `algorithm_design.md`.
 
 ---
 
 ## 5. Risks and unknowns
 
-- **Speed is unmeasured:** extraction (the tokenizer took 34 minutes to read the same corpus), the CSC build, and
-  each PageRank iteration. Phase 7 measures them on math-en and then full-en.
-- **Uneven temporary files:** the largest one sets the CSC build's memory. Measured in phase 7; the fix is more
-  files.
-- **The 16 GB cap during PageRank:** after the 5.5 GB of score arrays, about 10 GB remain for the 15.4 GB graph, so
-  some of it may be re-read from disk every iteration. Measured in phase 7. If it is too slow, the cap can be raised
+- **Speed on full-en is projected, not measured:** extraction 27 to 33 minutes from the 24- and 100-file samples
+  (§3.3); the CSC build and the PageRank iterations only from math-en, whose arrays fit in the CPU cache. The
+  user's run (§3.4) measures them.
+- **Uneven temporary files:** measured on samples: the largest bucket projects to about 0.45 GiB, far under the
+  2 GiB limit.
+- **The 16 GB cap during PageRank:** after the 5.5 GB of score arrays, about 10 GB remain for the 14.5 GB graph, so
+  some of it may be re-read from disk every iteration. The runbook's step 2 says how to tell; the cap can be raised
   (the workstation has 30 GB).
-- **Disk during the build:** about 22.5 GB of temporary files plus the 15.4 GB graph. `/data` had 415 GB free on
-  2026-12-05.
-- **Lost citations:** citations from papers outside full-en, about 5% of citations within the corpus (estimate),
-  do not count. This is the price of decision 1.
+- **Disk during the build:** about 19 to 20 GiB of temporary files (projected) plus the 14.5 GB graph. `/data` had
+  416 GB free on 2026-12-30.
+- **Lost citations:** citations to papers outside full-en, about 6% of full-en's references (measured on 100
+  files), do not count; neither do citations from papers outside full-en. This is the price of decision 1.
 - **xpac records citing other papers** may inflate them, and are not checked (decision 13).
 - **The id check is not complete:** it misses a change that keeps n and the first and last raw ids the same. Running
   the whole pipeline in one go (§2) avoids this; a full checksum is noted for later (`algorithm_design.md` §3.10).

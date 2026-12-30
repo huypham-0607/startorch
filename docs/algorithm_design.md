@@ -18,7 +18,7 @@ Today, ranking uses relevance only. Authority from the citation graph is next.
 | Part | Status |
 |---|---|
 | Text processing, BM25, index and Block-Max WAND | Built. full-en, math-en and MS MARCO use the new index format |
-| Global PageRank | Next. The [design](pagerank.md) is complete; implementation has not started |
+| Global PageRank | Built and tested on math-en; the full-en run is next ([design and results](pagerank.md)) |
 | Combining relevance and authority | Planned. A first formula is chosen (2.7) |
 | Everything in Section 3 | Under consideration |
 
@@ -28,7 +28,7 @@ Today, ranking uses relevance only. Authority from the citation graph is next.
 
 ```text
 Offline   works ──► tokenize ──► build index ───────┐
-          citations ──► graph ──► PageRank*  ─────┐ │
+          citations ──► graph ──► PageRank   ─────┐ │
                                                   ▼ ▼
 Online    query ──► tokenize ──► Block-Max WAND ──► add authority* ──► results
 
@@ -99,7 +99,7 @@ affected by floating-point rounding. On 200 MS MARCO queries, every top-10 set m
 only in order. This is not yet confirmed on full-en. Queries made of very common words are the slowest, because they
 leave little to skip. On full-en, they take 0.53 s at the median and up to 2.6 s once the data is in memory.
 
-### 2.6 Global PageRank (next)
+### 2.6 Global PageRank (built; full-en run next)
 
 PageRank gives a paper a higher score when important papers cite it. The graph covers **full-en only** and uses its
 search ids, so it has the same papers as the search index. In the random-surfer model, at each step the surfer follows
@@ -111,13 +111,13 @@ nodes*), so the surfer cannot follow a reference from them. We total their score
 $$x'(p) = d \sum_{q \text{ cites } p} \frac{x(q)}{out(q)} + \big(d\,\delta + 1 - d\big)\,v(p)$$
 
 Each update takes `O(n + m)` time, so the total is `O(iterations × (n + m))`. full-en has 346M papers (`n`) and about
-2.8B citations (`m`, estimated from a sample of the corpus). References to papers outside full-en are dropped before
+2.5 to 2.7B citations (`m`, projected from 100 of its 2,446 corpus files). References to papers outside full-en are dropped before
 we calculate `out(q)`, so each non-dangling paper's link shares add up to 1. Because `δ` uses the same `v` as
 teleportation, it only scales the final scores and **does not change the ranking**. `v` does affect the ranking (3.8).
 
-We will group the citations by cited paper, a layout called CSC. Each thread can then update its own papers without
-locks or atomic updates to the scores. With 32-bit paper ids, this takes about 14 GB: 11.2 GB of edges and 2.8 GB
-of offsets. The two `double` arrays need 5.5 GB of RAM. The graph and the 1.4 GB of out-degrees are
+The citations are grouped by cited paper, a layout called CSC. Each thread can then update its own papers without
+locks or atomic updates to the scores. With 32-bit paper ids, this takes about 13 to 13.5 GB: 10.2 to 10.7 GB of
+edges and 2.8 GB of offsets. The two `double` arrays need 5.5 GB of RAM. The graph and the 1.4 GB of out-degrees are
 memory-mapped, so the OS can drop their pages when memory is low. The server only needs the final scores: about 1.4 GB as 32-bit floats.
 
 ### 2.7 Combining relevance and authority (planned)
@@ -325,7 +325,7 @@ would be done on its own branch.
 ## 4. Suggested order
 
 1. **Find out why papers are missed** (3.1). This can start now.
-2. **Build a simple PageRank baseline** (2.6, 3.8).
+2. **Build a simple PageRank baseline** (2.6, 3.8). Built; the full-en run is next.
 3. **Build the OpenAlex test set** (3.2), and use it to evaluate all later changes.
 4. **Try the fixes that match the causes found:** fields, field weights or a prior (3.3, 3.4).
 5. **Try topic-sensitive PageRank** (3.7).

@@ -89,13 +89,17 @@ See [`docs/deployment.md`](docs/deployment.md).
 
 ### Graph ranking
 
-Not started yet.
+Global PageRank is implemented and tested on the Mathematics subgraph; the full-en run is next. Design, decisions and
+results: [docs/pagerank.md](docs/pagerank.md).
 
-Planned components are:
+- `startorch build-graph --profile <name>` extracts and cleans every paper's references (Python + DuckDB), builds the
+  citation graph in CSC form (C++, 32-bit paper ids), and verifies it.
+- `startorch compute-pagerank --profile <name>` runs the power method on threads (C++, bit-for-bit identical for any
+  thread count), saves one float32 score per paper, and verifies them.
+- `verify-graph` and `verify-pagerank` recheck the files, for example after a copy.
 
-- CSR/CSC storage for the citation graph
-- Global PageRank
-- Some kind of query-specific authority (This needs more research into)
+Still planned: combining the scores with BM25 when reranking, and some kind of query-specific authority (this needs
+more research).
 
 ### Development dataset
 
@@ -107,9 +111,9 @@ This is intended for correctness testing and exploratory work in general. Engine
 
 A first version of the `startorch` CLI and shared `project-config.toml` configuration file are in place.
 
-The CLI currently supports the full retrieval pipeline, including data ingestion, test-subgraph generation, building inverted indicies & posting lists, and query engine.
+The CLI currently supports the full retrieval pipeline, including data ingestion, test-subgraph generation, building inverted indicies & posting lists, and query engine, plus the citation graph and its PageRank scores.
 
-The package is organized by capability: `ingest`, `lexical`, `utils`, and `api` for the HTTP layer. Graph and semantic code will sit beside them.
+The package is organized by capability: `ingest`, `lexical`, `graph`, `utils`, and `api` for the HTTP layer. Semantic code will sit beside them.
 
 A pytest suite under `python/tests` covers the package wiring, the CLI, the tokenizer, search, and the HTTP API, including thread safety. Tests that need the MS MARCO index skip themselves when it is not built.
 
@@ -123,7 +127,7 @@ Original plan was to combine lexical, graph, and embedding-based retrieval, but 
 
 The future plan for this project is:
 
-1. Begin the graph representation and Global PageRank implementation.
+1. Run Global PageRank on full-en, then design the reranking that combines it with BM25.
 2. Figure out to aggregate rankings from each metrics.
 3. More research and reading for query-specific authority rankings.
 4. Deploy the new index format, and choose a memory limit for the smaller self-hosted machine.
@@ -149,8 +153,8 @@ The future plan for this project is:
 - [x] search page
 - [x] Docker image and Compose setup
 - [x] EC2 + S3 deployment (demo only)
-- [ ] CSR/CSC citation-graph representation
-- [ ] Global PageRank
+- [x] CSC citation-graph representation
+- [x] Global PageRank (tested on the Mathematics subgraph; full-en run next)
 - [ ] approximate Personalized PageRank
 - [ ] public benchmark evaluation
 
@@ -166,9 +170,9 @@ startorch/
 │   ├── src/
 │   │   ├── utils/                      ✅ mmap/file wrappers, logging, VByte encoding
 │   │   ├── lexical/                    ✅ SPIMI index + Block-Max WAND query engine
-│   │   └── graph/                      CSR/CSC, PageRank, PPR
+│   │   └── graph/                      ✅ CSC citation graph, PageRank, verifiers (PPR not started)
 │   ├── python/bindings.cpp             ✅ pybind11 module (startorch_cpp)
-│   ├── tests/                          ✅ 261 GoogleTest cases
+│   ├── tests/                          ✅ 350 GoogleTest cases
 │   └── benchmarks/                     benchmark datasets and future harnesses
 │
 ├── frontend/                           ✅ search page: HTML, plain JavaScript, Pico.css
@@ -179,11 +183,13 @@ startorch/
 │   │   ├── ingest/                     ✅ fetch_data.py, works_subset.py
 │   │   ├── lexical/                    ✅ tokenizer.py, build_posting.py,
 │   │   │                                  doc_id_lookup.py, search.py, verify.py
-│   │   ├── utils/                      ✅ paths.py, logger.py, misc.py, duckdb.py
+│   │   ├── graph/                      ✅ extract.py, build_graph.py, pagerank.py,
+│   │   │                                  reset.py, verify.py
+│   │   ├── utils/                      ✅ paths.py, logger.py, misc.py, duckdb.py, checks.py
 │   │   ├── api/                        ✅ FastAPI app + response models
 │   │   └── _native/                    ✅ compiled startorch_cpp + type stub
 │   ├── benchmark/                      ✅ query sets, latency/correctness runs, report/
-│   ├── tests/                          ✅ pytest suite: package, CLI, tokenizer, search, API
+│   ├── tests/                          ✅ pytest suite: package, CLI, tokenizer, search, API, graph, PageRank
 │   └── notebook/                       exploratory analysis
 │
 ├── docs/
@@ -191,6 +197,7 @@ startorch/
 │   ├── algorithm_design.md             current design and future options
 │   ├── retrieval_engine.md             BM25 + Block-Max WAND implementation
 │   ├── lexical_opt.md                  memory-mapped index format 3: design, plan, rebuild steps
+│   ├── pagerank.md                     citation graph + Global PageRank: design, plan, results, runbook
 │   ├── bmw_technical_report.md         Comprehensive BMW implementation technical report + benchmarks.
 │   ├── data_pipeline.md                OpenAlex ingestion pipeline
 │   ├── deployment.md                   EC2 + S3 deployment
