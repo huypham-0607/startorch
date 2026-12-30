@@ -489,7 +489,10 @@ Claude implements each phase; the user reviews and commits it before the next on
     produce. `reset_graph` and `reset_pagerank` come in phase 4. `build_csc` keeps its own removal.
   - Committed by the user as `698e9a7`.
 - **Phase 4: implemented 2026-12-29, awaiting review.** `ctest` 312/312 (23 new), `uv run pytest` 274 passed
-  (21 new); the graph tests are clean under ASan and UBSan.
+  (21 new). **Correction (phase 5):** the ASan/UBSan run reported here was not instrumented; the scratch build had
+  lost its sanitizer flags. A real run in phase 5 found a use-after-free in one test,
+  `GraphVerifierTest.KeepsOnlyTheFirstExamples`, which held a reference into a temporary report. The test was
+  fixed (the verifier itself was correct), and all graph tests are now clean under ASan and UBSan.
   - **`graph/graph_reader.h/.cpp`:** `GraphReader(dir)` reads `graph_meta.bin` (n must be 1 to 2³²) and maps the
     three arrays. It checks each file's magic, version, element size, reserved field and element count against n
     and m, and does not scan the data. PageRank will use it in phase 5.
@@ -525,6 +528,55 @@ Claude implements each phase; the user reviews and commits it before the next on
     `python/.tmp/pagerank/math-en/pipeline/`, nothing written under `/data`): valid in 13.1 s (extraction 11.9,
     CSC 1.1, verification 0.1), peak RSS 0.79 GiB, cgroup peak 1.27 GiB, bucket files removed. The files are
     byte-identical to phase 3's math-en graph.
+  - Committed by the user.
+- **Phase 5: implemented 2026-12-29, awaiting review.** `ctest` 330/330 (18 new), `uv run pytest` 280 passed
+  (6 new); the PageRank tests are clean under ASan, UBSan and TSan (every C++ test target under ASan/UBSan).
+  - **`graph/pagerank.h/.cpp`,** `compute_pagerank(graph, params, csv_path)` on a `GraphReader`, as in §1.2.
+    `PageRankParams`: `follow_prob` 0.5, `tolerance` 1e-10, `max_iterations` 50, `threads` 8, `chunks` 4096
+    (capped at n), checked by `validate()`. The result holds `s`, α, the iterations, the final Δ, one
+    `IterationStats` per iteration (the CSV's columns) and the time.
+  - **Threads:** a plain `std::thread` pool; threads take the next chunk from an atomic counter. Pass 2's chunk
+    bounds are found once by binary search on `offsets[p] + p`. Partial sums are added in chunk order.
+  - **Before iterating** it checks what it indexes with: offsets run from 0 to m without decreasing, and every
+    source is below n. A corrupt graph fails with "Run verify-graph, then rebuild it" instead of reading out of
+    bounds.
+  - **Run checks** (§1.2): total score within `MASS_TOLERANCE` (1e-9), contraction (Δ at most
+    `d·previous·(1 + 1e-9) + 1e-14` while the previous Δ is above `CONTRACTION_FLOOR`, 1e-12), finite and
+    non-negative scores, and the cap. Each iteration's CSV row is written and flushed *before* its checks, so a
+    failed run's log includes the failing iteration. The CSV prints shortest round-trip numbers; `ratio` is empty
+    on iteration 1.
+  - **Bindings:** `compute_pagerank(graph_dir, *, follow_prob, tolerance, max_iterations, threads, chunks,
+    csv_path=None)` releases the GIL. `PageRankResult.s` is a read-only numpy view on the result, with no copy;
+    it stays valid after the result object is gone. `IterationStats` and `ITERATIONS_CSV_HEADER` are bound too.
+    Phase 6's score writer calls this.
+  - **Tests.** In C++ (`pagerank_tests`): against an exact solution (Gaussian elimination in `long double`) and an
+    independent method (dangling papers dropped, then normalized) at `d` = 0.5, 0.15 and 0.85; every iteration's
+    Δ, α, δ and largest score against a plain power iteration on `x`; total 1 and contraction on every iteration;
+    at most 35 iterations at the defaults; all papers dangling, a cycle, a star, one paper; the same bits for 1, 2
+    and 7 threads (on a graph checked to round differently under other chunk counts) and the same answer for 1 to
+    4,096 chunks; the cap (the CSV keeps its rows); corrupt sources and offsets; bad parameters; and both check
+    functions. In Python (`test_pagerank.py`): against `np.linalg.solve` at 0.5 and 0.85 (to 1e-13); the OpenAlex
+    fixture's named cases (the hub ranks first, an uncited work has `s` = 0, the id above 2³² is scored); the
+    view outliving its result; thread counts; the history and CSV; errors.
+  - **Deliberate bugs:** 15 in `pagerank.cpp`, one at a time. 12 were caught at first. Two new tests closed the
+    gaps: the per-iteration comparison (a Δ that ignored α) and the order-sensitivity check (chunks that followed
+    the thread count). The last one, wrong pass-2 bounds, cannot be caught by results: any bounds that tile the
+    papers give the same answer, so only the balance between threads changes. The math-en scaling below shows
+    the balance works.
+  - **math-en** (`python/.tmp/pagerank/smoke_pagerank.py` on phase 4's graph, 4 GB capped scope, output in
+    `python/.tmp/pagerank/math-en/pagerank/`): 23 iterations to Δ = 8.9e-11, peak RSS 0.40 GiB, total score
+    1 + 2e-15, `n·α` = 0.739, 2,396,519 papers at `s` = 0 (the uncited count), largest `n·x` 737.5.
+
+    | Threads | 1 | 2 | 4 | 6 | 8 | 12 |
+    |---|---|---|---|---|---|---|
+    | Seconds (23 iterations) | 1.34 | 0.81 | 0.48 | 0.38 | 0.34 | 0.29 |
+    | Median edges per second | 3.5e8 | 5.8e8 | 9.8e8 | 1.2e9 | 1.4e9 | 1.6e9 |
+
+    Identical bits at every thread count. Pass 2 is about 85% of the time. A separate numpy power iteration
+    (`python/.tmp/pagerank/check_pagerank.py`, run to Δ ≤ 1e-13) differs by 8.5e-11 in L1, within the
+    `Δ·d/(1−d)` = 8.9e-11 bound; the top 1,000 are identical. math-en's `s` and `c` are 30 MB each, about the
+    size of the CPU's cache; full-en's are 2.77 GB, so its edges per second will be lower; phase 7 measures it. `threads` stays 8
+    until then.
 
 ---
 

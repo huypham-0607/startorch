@@ -211,7 +211,8 @@ TEST_F(GraphVerifierTest, MetadataCountsThatDoNotMatch) {
 
 TEST_F(GraphVerifierTest, KeepsOnlyTheFirstExamples) {
     for (node_t p = 0; p < N; ++p) poke<degree_t>(out / graph_format::OUT_DEGREE, p, csc.out_degree[p] + 1);
-    const VerifyCheck& check = check_named(verify_graph(out), "out-degrees");
+    const GraphVerifyReport report = verify_graph(out);  // kept: check refers into it
+    const VerifyCheck& check = check_named(report, "out-degrees");
     EXPECT_EQ(check.failures, N + 1u);
     EXPECT_EQ(check.examples.size(), VERIFY_MAX_EXAMPLES);
 }

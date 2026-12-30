@@ -2,6 +2,7 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 #include <pybind11/chrono.h>
+#include <pybind11/numpy.h>
 #include "startorch/lexical/query_engine.h"
 #include "startorch/lexical/build_index.h"
 #include "startorch/lexical/build_params.h"
@@ -12,6 +13,7 @@
 #include "startorch/graph/graph_format.h"
 #include "startorch/graph/graph_types.h"
 #include "startorch/graph/graph_verifier.h"
+#include "startorch/graph/pagerank.h"
 #include "startorch/graph/score_format.h"
 
 namespace py = pybind11;
@@ -213,6 +215,58 @@ PYBIND11_MODULE(startorch_cpp, m) {
     sf.attr("META_TXT") = score_format::META_TXT;
     sf.attr("ITERATIONS") = score_format::ITERATIONS;
     sf.attr("TMP_SUFFIX") = score_format::TMP_SUFFIX;
+
+    py::class_<IterationStats>(m, "IterationStats", "One PageRank iteration, as logged to iterations.csv.")
+        .def_readonly("iteration", &IterationStats::iteration)
+        .def_readonly("l1_change", &IterationStats::l1_change, "The L1 change of the full score s + alpha.")
+        .def_readonly("ratio", &IterationStats::ratio, "l1_change over the previous one; NaN on the first iteration.")
+        .def_readonly("alpha", &IterationStats::alpha)
+        .def_readonly("dangling_mass", &IterationStats::dangling_mass)
+        .def_readonly("mass_error", &IterationStats::mass_error, "The total score minus 1.")
+        .def_readonly("max_score", &IterationStats::max_score, "The largest n * x.")
+        .def_readonly("pass1_seconds", &IterationStats::pass1_seconds)
+        .def_readonly("pass2_seconds", &IterationStats::pass2_seconds)
+        .def_readonly("edges_per_second", &IterationStats::edges_per_second);
+
+    py::class_<PageRankResult>(m, "PageRankResult", "A converged PageRank run. A paper's full score is s[p] + alpha.")
+        // A view of the result's own array, which it keeps alive: no copy of
+        // the n doubles.
+        .def_property_readonly("s", [](py::object self) {
+            const PageRankResult& r = self.cast<const PageRankResult&>();
+            py::array_t<double> view(static_cast<py::ssize_t>(r.s.size()), r.s.data(), self);
+            py::detail::array_proxy(view.ptr())->flags &= ~py::detail::npy_api::NPY_ARRAY_WRITEABLE_;
+            return view;
+        }, "The part of each score from citations, as a read-only float64 array.")
+        .def_readonly("alpha", &PageRankResult::alpha, "The part every paper gets.")
+        .def_readonly("iterations", &PageRankResult::iterations)
+        .def_readonly("final_change", &PageRankResult::final_change)
+        .def_readonly("history", &PageRankResult::history, "Every iteration, in order.")
+        .def_readonly("seconds", &PageRankResult::seconds);
+
+    m.attr("ITERATIONS_CSV_HEADER") = ITERATIONS_CSV_HEADER;
+    const PageRankParams pagerank_defaults;
+    m.def(
+        "compute_pagerank",
+        [](const fs::path& graph_dir, double follow_prob, double tolerance, int max_iterations, int threads,
+           std::uint64_t chunks, const std::optional<fs::path>& csv_path) {
+            PageRankParams params;
+            params.follow_prob = follow_prob;
+            params.tolerance = tolerance;
+            params.max_iterations = max_iterations;
+            params.threads = threads;
+            params.chunks = chunks;
+            py::gil_scoped_release release;
+            const GraphReader graph(graph_dir);
+            return compute_pagerank(graph, params, csv_path);
+        },
+        py::arg("graph_dir"), py::kw_only(),
+        py::arg("follow_prob") = pagerank_defaults.follow_prob, py::arg("tolerance") = pagerank_defaults.tolerance,
+        py::arg("max_iterations") = pagerank_defaults.max_iterations, py::arg("threads") = pagerank_defaults.threads,
+        py::arg("chunks") = pagerank_defaults.chunks, py::arg("csv_path") = std::nullopt,
+        "Run PageRank on the graph in graph_dir. Releases the GIL while it runs. "
+        "Raises ValueError for parameters out of range, RuntimeError if the graph is corrupt, "
+        "a run check fails, or the tolerance is not reached within max_iterations."
+    );
 
     m.def(
         "read_graph_metadata",

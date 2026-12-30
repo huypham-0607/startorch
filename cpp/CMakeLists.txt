@@ -66,6 +66,7 @@ set(STARTORCH_SOURCES
     src/graph/csc_builder.cpp
     src/graph/graph_reader.cpp
     src/graph/graph_verifier.cpp
+    src/graph/pagerank.cpp
 )
 
 # Building a library startorch_core compiled from STARTORCH_SOURCES.
@@ -75,6 +76,10 @@ add_library(startorch_core ${STARTORCH_SOURCES})
 target_include_directories(startorch_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
+# PageRank runs on threads (docs/pagerank.md §1.2).
+find_package(Threads REQUIRED)
+target_link_libraries(startorch_core PUBLIC Threads::Threads)
 
 # Benchmarks (not tests): compare the stdio readers with BufferedReader.
 add_executable(io_bench benchmarks/io_bench.cpp)
@@ -137,6 +142,9 @@ target_link_libraries(graph_reader_tests PRIVATE startorch_core GTest::gtest_mai
 add_executable(graph_verifier_tests tests/graph/graph_verifier_tests.cpp)
 target_link_libraries(graph_verifier_tests PRIVATE startorch_core GTest::gtest_main)
 
+add_executable(pagerank_tests tests/graph/pagerank_tests.cpp)
+target_link_libraries(pagerank_tests PRIVATE startorch_core GTest::gtest_main)
+
 pybind11_add_module(startorch_cpp python/bindings.cpp)
 target_link_libraries(startorch_cpp PRIVATE startorch_core)
 set_target_properties(startorch_cpp PROPERTIES
@@ -160,3 +168,4 @@ gtest_discover_tests(graph_types_tests)
 gtest_discover_tests(csc_builder_tests)
 gtest_discover_tests(graph_reader_tests)
 gtest_discover_tests(graph_verifier_tests)
+gtest_discover_tests(pagerank_tests)

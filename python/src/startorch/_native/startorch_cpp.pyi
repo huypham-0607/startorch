@@ -8,6 +8,9 @@ from datetime import timedelta
 from os import PathLike
 from pathlib import Path
 
+import numpy as np
+from numpy.typing import NDArray
+
 _Path = str | PathLike[str]
 
 class file_names:
@@ -389,3 +392,88 @@ class score_format:
     META_TXT: str
     ITERATIONS: str
     TMP_SUFFIX: str
+
+ITERATIONS_CSV_HEADER: str
+
+class IterationStats:
+    """One PageRank iteration, as logged to iterations.csv."""
+    @property
+    def iteration(self) -> int: ...
+    @property
+    def l1_change(self) -> float:
+        """The L1 change of the full score s + alpha."""
+        ...
+    @property
+    def ratio(self) -> float:
+        """l1_change over the previous one; NaN on the first iteration."""
+        ...
+    @property
+    def alpha(self) -> float: ...
+    @property
+    def dangling_mass(self) -> float: ...
+    @property
+    def mass_error(self) -> float:
+        """The total score minus 1."""
+        ...
+    @property
+    def max_score(self) -> float:
+        """The largest n * x."""
+        ...
+    @property
+    def pass1_seconds(self) -> float: ...
+    @property
+    def pass2_seconds(self) -> float: ...
+    @property
+    def edges_per_second(self) -> float: ...
+
+class PageRankResult:
+    """A converged PageRank run. A paper's full score is s[p] + alpha; the scores add up to 1."""
+    @property
+    def s(self) -> NDArray[np.float64]:
+        """The part of each score from citations: a read-only view, no copy."""
+        ...
+    @property
+    def alpha(self) -> float:
+        """The part every paper gets, from teleporting and dangling papers."""
+        ...
+    @property
+    def iterations(self) -> int: ...
+    @property
+    def final_change(self) -> float: ...
+    @property
+    def history(self) -> list[IterationStats]:
+        """Every iteration, in order."""
+        ...
+    @property
+    def seconds(self) -> float: ...
+
+def compute_pagerank(
+    graph_dir: _Path,
+    *,
+    follow_prob: float = ...,
+    tolerance: float = ...,
+    max_iterations: int = ...,
+    threads: int = ...,
+    chunks: int = ...,
+    csv_path: _Path | None = None,
+) -> PageRankResult:
+    """Runs PageRank by the alpha power method on the graph in graph_dir.
+
+    Defaults are PageRankParams' (docs/pagerank.md §1.4). Results are the
+    same bit for bit for any thread count. Releases the GIL while it runs.
+
+    Args:
+        graph_dir: The graph folder, holding graph_meta.bin.
+        follow_prob: The chance of following a citation, strictly between 0 and 1.
+        tolerance: Stop once the L1 change is at most this.
+        max_iterations: Fail if the tolerance is not reached by then.
+        threads: Worker threads.
+        chunks: Work chunks per pass; fixed, so threads do not change the answer.
+        csv_path: Where to write iterations.csv, one flushed row per iteration.
+
+    Raises:
+        ValueError: If a parameter is out of range.
+        RuntimeError: If the graph does not load or is corrupt, a run check
+            fails, or the tolerance is not reached.
+    """
+    ...
