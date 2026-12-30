@@ -1,10 +1,12 @@
 """The startorch command-line interface.
 
-Seven commands: ingest, gen-works-subset, build-posting (tokenizer plus the C++
+Nine commands: ingest, gen-works-subset, build-posting (tokenizer plus the C++
 index build), verify-index, query, build-graph (the citation graph: reset,
-extraction, the C++ build and its verification) and verify-graph. Every path and build parameter comes from
-project-config.toml through startorch.utils.paths; this module only parses
-arguments and dispatches.
+extraction, the C++ build and its verification), verify-graph,
+compute-pagerank (reset, the C++ run and save, and verification) and
+verify-pagerank. Every path and build parameter comes from project-config.toml
+through startorch.utils.paths; this module only parses arguments and
+dispatches.
 
 Typical usage example:
 
@@ -16,7 +18,8 @@ import sys
 
 from startorch import (
     EntityIngestor, PostingBuilder, Searcher, WorksSubsetter,
-    build_graph, corpus_paths, get_logger, profile, profile_names, verify_graph_profile, verify_profile,
+    build_graph, compute_pagerank_profile, corpus_paths, get_logger, profile, profile_names,
+    verify_graph_profile, verify_pagerank_profile, verify_profile,
 )
 
 logger = get_logger(__name__)
@@ -106,6 +109,31 @@ def cmd_verify_graph(args: argparse.Namespace) -> None:
         args: Parsed arguments, with profile.
     """
     result = verify_graph_profile(profile(args.profile))
+    print(result.summary())
+    if not result.ok:
+        sys.exit(1)
+
+def cmd_compute_pagerank(args: argparse.Namespace) -> None:
+    """Runs `compute-pagerank`: resets, computes, saves and verifies a profile's PageRank scores.
+
+    Prints the verification, and exits with 1 if it failed. A run that cannot
+    start or does not converge raises, which also exits with 1.
+
+    Args:
+        args: Parsed arguments, with profile.
+    """
+    result = compute_pagerank_profile(profile(args.profile))
+    print(result.verification.summary())
+    if not result.ok:
+        sys.exit(1)
+
+def cmd_verify_pagerank(args: argparse.Namespace) -> None:
+    """Runs `verify-pagerank`: prints every check, and exits with 1 if any failed.
+
+    Args:
+        args: Parsed arguments, with profile.
+    """
+    result = verify_pagerank_profile(profile(args.profile))
     print(result.summary())
     if not result.ok:
         sys.exit(1)
@@ -216,6 +244,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Profile whose graph to check (see project-config.toml)."
     )
     verify_graph_parser.set_defaults(func=cmd_verify_graph)
+
+    # compute_pagerank
+    compute_pagerank_parser = subparsers.add_parser(
+        "compute-pagerank",
+        help="Compute PageRank on the finished citation graph, save the scores, then verify them; exits with 1 "
+             "on any failure. Clears the old scores first.",
+    )
+    compute_pagerank_parser.add_argument(
+        "--profile",
+        required=True,
+        choices=profile_names("openalex"),
+        help="OpenAlex profile to score (see project-config.toml). Needs build-graph first."
+    )
+    compute_pagerank_parser.set_defaults(func=cmd_compute_pagerank)
+
+    # verify_pagerank
+    verify_pagerank_parser = subparsers.add_parser(
+        "verify-pagerank",
+        help="Check saved PageRank scores against their doc-id lookup, without the graph; exits with 1 if "
+             "anything fails.",
+    )
+    verify_pagerank_parser.add_argument(
+        "--profile",
+        required=True,
+        choices=profile_names("openalex"),
+        help="Profile whose scores to check (see project-config.toml)."
+    )
+    verify_pagerank_parser.set_defaults(func=cmd_verify_pagerank)
 
     return parser
 

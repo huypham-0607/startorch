@@ -14,7 +14,9 @@
 #include "startorch/graph/graph_types.h"
 #include "startorch/graph/graph_verifier.h"
 #include "startorch/graph/pagerank.h"
+#include "startorch/graph/score_file.h"
 #include "startorch/graph/score_format.h"
+#include "startorch/graph/score_verifier.h"
 
 namespace py = pybind11;
 
@@ -209,7 +211,8 @@ PYBIND11_MODULE(startorch_cpp, m) {
         "Never raises for a broken graph: problems are in the returned report."
     );
 
-    auto sf = m.def_submodule("score_format", "The PageRank score files' names.");
+    auto sf = m.def_submodule("score_format", "The PageRank score files' names and format version.");
+    sf.attr("VERSION") = score_format::VERSION;
     sf.attr("SCORES") = score_format::SCORES;
     sf.attr("META_BIN") = score_format::META_BIN;
     sf.attr("META_TXT") = score_format::META_TXT;
@@ -266,6 +269,70 @@ PYBIND11_MODULE(startorch_cpp, m) {
         "Run PageRank on the graph in graph_dir. Releases the GIL while it runs. "
         "Raises ValueError for parameters out of range, RuntimeError if the graph is corrupt, "
         "a run check fails, or the tolerance is not reached within max_iterations."
+    );
+
+    using score_format::PageRankMetadata;
+    py::class_<PageRankMetadata>(m, "PageRankMetadata",
+                                 "Saved PageRank scores' graph, settings and summary (pagerank_meta.bin). "
+                                 "A paper's full score is (a + n_alpha) / n.")
+        .def_readonly("n", &PageRankMetadata::n, "Papers: the lookup's size.")
+        .def_readonly("m", &PageRankMetadata::m, "The graph's edges.")
+        .def_readonly("first_raw_id", &PageRankMetadata::first_raw_id, "The lookup's first raw id.")
+        .def_readonly("last_raw_id", &PageRankMetadata::last_raw_id, "The lookup's last raw id.")
+        .def_readonly("follow_prob", &PageRankMetadata::follow_prob)
+        .def_readonly("tolerance", &PageRankMetadata::tolerance)
+        .def_readonly("max_iterations", &PageRankMetadata::max_iterations)
+        .def_readonly("iterations", &PageRankMetadata::iterations)
+        .def_readonly("final_change", &PageRankMetadata::final_change, "The last L1 change, at most tolerance.")
+        .def_readonly("n_alpha", &PageRankMetadata::n_alpha, "n times alpha, the score part every paper gets.")
+        .def_readonly("kappa", &PageRankMetadata::kappa, "The lower median of the non-zero a values; 0 if none.")
+        .def_readonly("nonzero", &PageRankMetadata::nonzero, "Papers with a > 0: the cited ones.")
+        .def_readonly("max_score", &PageRankMetadata::max_score, "The largest a.");
+
+    m.def(
+        "compute_scores",
+        [](const fs::path& graph_dir, const fs::path& out_dir, double follow_prob, double tolerance,
+           int max_iterations, int threads, std::uint64_t chunks) {
+            PageRankParams params;
+            params.follow_prob = follow_prob;
+            params.tolerance = tolerance;
+            params.max_iterations = max_iterations;
+            params.threads = threads;
+            params.chunks = chunks;
+            py::gil_scoped_release release;
+            return compute_scores(graph_dir, out_dir, params);
+        },
+        py::arg("graph_dir"), py::arg("out_dir"), py::kw_only(),
+        py::arg("follow_prob") = pagerank_defaults.follow_prob, py::arg("tolerance") = pagerank_defaults.tolerance,
+        py::arg("max_iterations") = pagerank_defaults.max_iterations, py::arg("threads") = pagerank_defaults.threads,
+        py::arg("chunks") = pagerank_defaults.chunks,
+        "Run PageRank on the graph in graph_dir and save pagerank.bin, its metadata (last) and "
+        "iterations.csv in out_dir. Releases the GIL. A failed run raises before anything but "
+        "iterations.csv is written: ValueError for parameters out of range, RuntimeError otherwise."
+    );
+
+    m.def(
+        "read_pagerank_metadata",
+        &score_format::read_pagerank_metadata,
+        py::arg("path"),
+        "Read pagerank_meta.bin as stored. Raises RuntimeError if it is missing or not this format."
+    );
+
+    py::class_<ScoreVerifyReport>(m, "ScoreVerifyReport", "What verify_pagerank found.")
+        .def_readonly("dir", &ScoreVerifyReport::dir)
+        .def_readonly("loaded", &ScoreVerifyReport::loaded, "False if the scores did not load; then only the files check ran.")
+        .def_readonly("metadata", &ScoreVerifyReport::metadata, "pagerank_meta.bin's contents; valid only when loaded.")
+        .def_readonly("checks", &ScoreVerifyReport::checks, "The checks that ran, in order.")
+        .def_readonly("seconds", &ScoreVerifyReport::seconds)
+        .def_property_readonly("ok", &ScoreVerifyReport::ok, "True if the scores loaded and every check passed.");
+
+    m.def(
+        "verify_pagerank",
+        &verify_pagerank,
+        py::arg("dir"),
+        py::call_guard<py::gil_scoped_release>(),
+        "Check saved PageRank scores, without the graph. "
+        "Never raises for broken scores: problems are in the returned report."
     );
 
     m.def(

@@ -378,15 +378,17 @@ def verify_graph(dir: _Path) -> GraphVerifyReport:
     ...
 
 class score_format:
-    """The PageRank score files' names. A submodule at runtime.
+    """The PageRank score files' names and format version. A submodule at runtime.
 
     Attributes:
+        VERSION: The score format version of pagerank.bin and pagerank_meta.bin.
         SCORES: float32 authority scores, one per paper.
         META_BIN: The score metadata, written last.
         META_TXT: A human-readable copy of the metadata.
         ITERATIONS: The per-iteration log.
         TMP_SUFFIX: Added to a name while the file is written, before the rename.
     """
+    VERSION: int
     SCORES: str
     META_BIN: str
     META_TXT: str
@@ -475,5 +477,133 @@ def compute_pagerank(
         ValueError: If a parameter is out of range.
         RuntimeError: If the graph does not load or is corrupt, a run check
             fails, or the tolerance is not reached.
+    """
+    ...
+
+class PageRankMetadata:
+    """Saved PageRank scores' graph, settings and summary (pagerank_meta.bin).
+
+    A paper's full score is (a + n_alpha) / n, where a is its value in
+    pagerank.bin: n times the part of its score that comes from citations.
+    """
+    @property
+    def n(self) -> int:
+        """Papers: the lookup's size."""
+        ...
+    @property
+    def m(self) -> int:
+        """The graph's edges."""
+        ...
+    @property
+    def first_raw_id(self) -> int:
+        """The lookup's first raw id."""
+        ...
+    @property
+    def last_raw_id(self) -> int:
+        """The lookup's last raw id."""
+        ...
+    @property
+    def follow_prob(self) -> float: ...
+    @property
+    def tolerance(self) -> float: ...
+    @property
+    def max_iterations(self) -> int: ...
+    @property
+    def iterations(self) -> int: ...
+    @property
+    def final_change(self) -> float:
+        """The last L1 change, at most tolerance."""
+        ...
+    @property
+    def n_alpha(self) -> float:
+        """n times alpha, the score part every paper gets."""
+        ...
+    @property
+    def kappa(self) -> float:
+        """The lower median of the non-zero a values; 0 if there are none."""
+        ...
+    @property
+    def nonzero(self) -> int:
+        """Papers with a > 0: the cited ones."""
+        ...
+    @property
+    def max_score(self) -> float:
+        """The largest a."""
+        ...
+
+def compute_scores(
+    graph_dir: _Path,
+    out_dir: _Path,
+    *,
+    follow_prob: float = ...,
+    tolerance: float = ...,
+    max_iterations: int = ...,
+    threads: int = ...,
+    chunks: int = ...,
+) -> PageRankMetadata:
+    """Runs PageRank on the graph in graph_dir and saves the scores in out_dir.
+
+    Writes iterations.csv during the run, then pagerank.bin (float32 n·s), then
+    pagerank_meta.txt and pagerank_meta.bin last. Creates out_dir if needed.
+    Releases the GIL while it runs.
+
+    Args:
+        graph_dir: The graph folder, holding graph_meta.bin.
+        out_dir: The PageRank folder.
+        follow_prob, tolerance, max_iterations, threads, chunks: As for compute_pagerank.
+
+    Returns:
+        The metadata written.
+
+    Raises:
+        ValueError: If a parameter is out of range.
+        RuntimeError: If the graph does not load or is corrupt, a run check
+            fails, or the tolerance is not reached. Nothing but iterations.csv
+            is written then.
+    """
+    ...
+
+def read_pagerank_metadata(path: _Path) -> PageRankMetadata:
+    """Reads pagerank_meta.bin as stored.
+
+    Raises:
+        RuntimeError: If the file is missing, or not this score format.
+    """
+    ...
+
+class ScoreVerifyReport:
+    """What verify_pagerank found."""
+    @property
+    def dir(self) -> Path: ...
+    @property
+    def loaded(self) -> bool:
+        """False if the scores did not load; then only the files check ran."""
+        ...
+    @property
+    def metadata(self) -> PageRankMetadata:
+        """pagerank_meta.bin's contents; valid only when loaded."""
+        ...
+    @property
+    def checks(self) -> list[VerifyCheck]:
+        """The checks that ran, in order: files, values, total, report. Only files if the scores did not load."""
+        ...
+    @property
+    def seconds(self) -> float: ...
+    @property
+    def ok(self) -> bool:
+        """True if the scores loaded and every check passed."""
+        ...
+
+def verify_pagerank(dir: _Path) -> ScoreVerifyReport:
+    """Checks saved PageRank scores, without the graph, so it also runs on a server.
+
+    Two passes over pagerank.bin. Releases the GIL while it runs. The lookup
+    check runs in Python (startorch.graph.verify).
+
+    Args:
+        dir: The PageRank folder, holding pagerank_meta.bin.
+
+    Returns:
+        The report. Broken scores are reported, never raised.
     """
     ...

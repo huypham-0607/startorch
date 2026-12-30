@@ -67,6 +67,9 @@ set(STARTORCH_SOURCES
     src/graph/graph_reader.cpp
     src/graph/graph_verifier.cpp
     src/graph/pagerank.cpp
+    src/graph/score_format.cpp
+    src/graph/score_file.cpp
+    src/graph/score_verifier.cpp
 )
 
 # Building a library startorch_core compiled from STARTORCH_SOURCES.
@@ -145,6 +148,9 @@ target_link_libraries(graph_verifier_tests PRIVATE startorch_core GTest::gtest_m
 add_executable(pagerank_tests tests/graph/pagerank_tests.cpp)
 target_link_libraries(pagerank_tests PRIVATE startorch_core GTest::gtest_main)
 
+add_executable(score_file_tests tests/graph/score_file_tests.cpp)
+target_link_libraries(score_file_tests PRIVATE startorch_core GTest::gtest_main)
+
 pybind11_add_module(startorch_cpp python/bindings.cpp)
 target_link_libraries(startorch_cpp PRIVATE startorch_core)
 set_target_properties(startorch_cpp PROPERTIES
@@ -169,3 +175,4 @@ gtest_discover_tests(csc_builder_tests)
 gtest_discover_tests(graph_reader_tests)
 gtest_discover_tests(graph_verifier_tests)
 gtest_discover_tests(pagerank_tests)
+gtest_discover_tests(score_file_tests)

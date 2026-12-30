@@ -29,6 +29,7 @@ MODULES = [
     "startorch.graph",
     "startorch.graph.build_graph",
     "startorch.graph.extract",
+    "startorch.graph.pagerank",
     "startorch.graph.reset",
     "startorch.graph.verify",
     "startorch.lexical.build_posting",

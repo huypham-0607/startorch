@@ -204,7 +204,9 @@ read. The ranking is the same as `x`'s, apart from float32 rounding. A paper's f
 
 **`pagerank_meta.bin`** holds: format version, n, m, the lookup's first and last raw ids, `follow_prob`,
 tolerance, iteration cap, iterations run, the final `Δ`, `n·α`, `κ` (the median of the non-zero `a` values, used by
-the reranker), how many papers have `a > 0`, and the largest `a`.
+the reranker), how many papers have `a > 0`, and the largest `a`. Magics `STPR` (scores) and `STPM` (metadata),
+score format version 1; the record is 13 eight-byte fields (104 bytes). **`κ` is the lower median,** the value of
+rank ⌊(c − 1)/2⌋ among the c non-zero values, so it is always one of the scores; it is 0 when no paper is cited.
 
 **Computing** runs in `double` and saves `float32`. `compute-pagerank` first runs `reset_pagerank` (§1.1,
 "Rebuilding"), writes the scores under a temporary name and renames them, and writes the metadata last.
@@ -289,7 +291,7 @@ rare; the quick id check at load (decision 3) is a last guard.
   `build_graph.py` and `pagerank.py` (drivers), and `verify.py`.
 - **C++:** `cpp/{include/startorch,src,tests}/graph/`, with `graph_types.h` (`node_t = uint32_t`,
   `degree_t = uint32_t`, `edge_t = uint64_t`), `graph_format.h` (magics, the metadata structs), `csc_builder`, `graph_reader`,
-  `graph_verifier`, `pagerank` and `score_file`.
+  `graph_verifier`, `pagerank`, `score_format`, `score_file` and `score_verifier`.
 - **Raw ids stay in Python.** Python maps raw ids to mapped ids before anything reaches C++, and maps results back,
   as the tokenizer and `Searcher` already do. C++ never opens `doc_ids.bin`: it stores the lookup's first and last
   raw ids in the metadata only as numbers that Python passes in. The checks against the lookup (check 2 of each
@@ -321,6 +323,8 @@ Both report every check and never raise for broken files, like `verify-index`.
 2. n and the first and last raw ids match `doc_ids.bin`.
 3. Every `a` is finite and not negative.
 4. The total score is 1: `|Σa / n + n·α − 1|` is within float32 rounding (for example `1e-6`).
+5. The metadata's count of `a > 0`, largest `a` and `κ` match a recount (added in phase 6, like the graph's
+   check 6).
 
 ### 3.2 Tests
 
@@ -577,6 +581,57 @@ Claude implements each phase; the user reviews and commits it before the next on
     `Δ·d/(1−d)` = 8.9e-11 bound; the top 1,000 are identical. math-en's `s` and `c` are 30 MB each, about the
     size of the CPU's cache; full-en's are 2.77 GB, so its edges per second will be lower; phase 7 measures it. `threads` stays 8
     until then.
+  - Committed by the user.
+- **Phase 6: implemented 2026-12-30, awaiting review.** `ctest` 350/350 (20 new), `uv run pytest` 297 passed
+  (17 new); the graph and score tests are clean under ASan and UBSan (instrumentation confirmed: the scratch build
+  had been cleared again, and was rebuilt with its flags before this run).
+  - **C++, `graph/score_format.h/.cpp`:** format version 1, magics `STPR`/`STPM`, the 104-byte `PageRankMetadata`,
+    `write_pagerank_metadata` (text, then binary under a temporary name, renamed) and `read_pagerank_metadata`.
+    `metadata_problem` says why a record is not a finished, converged run: n outside 1 to 2³², iterations not in
+    1 to the cap, final change above the tolerance, or `n·α` outside `1 − follow_prob` to 1.
+  - **`graph/score_file.h/.cpp`:**
+    - `summarize_scores` counts `a > 0`, finds the largest `a`, the total and `κ` in two passes with constant
+      memory. Positive floats sort like their bit patterns, so `κ` comes from two 65,536-bucket histograms (high
+      then low 16 bits) instead of a sorted copy (about 1 GB on full-en). NaN, infinite and negative values are
+      left out.
+    - `write_scores` checks the result fits the graph and converged, removes `pagerank_meta.bin` first, writes
+      `pagerank.bin` (`float32(n·s)`) under a temporary name, then the metadata last. Memory: n floats beyond `s`.
+    - `compute_scores(graph_dir, out_dir, params)` runs PageRank with the log in `iterations.csv`, then saves. A
+      failed run raises before anything but the log is written.
+    - `ScoreReader` reads and checks the metadata (`metadata_problem`), then maps `pagerank.bin` and checks its
+      header and exact size. Stage 2 will use it.
+  - **`graph/score_verifier.h/.cpp`,** `verify_pagerank(dir)`: files, values, total (`TOTAL_TOLERANCE` 1e-6, over
+    the finite values), and report (nonzero, largest `a`, `κ` against a recount; one more than §3.1 listed, now
+    added there as check 5). Two passes; never raises.
+  - **Bindings:** `compute_scores`, `read_pagerank_metadata`, `PageRankMetadata`, `verify_pagerank`,
+    `ScoreVerifyReport`, `score_format.VERSION`; the stub matches.
+  - **Python:** `graph/pagerank.py`, `compute_pagerank_profile(p, chunks=None)`: rejects a non-OpenAlex profile
+    before the reset; runs `reset_pagerank`; reads `graph_meta.bin` (missing: "Run build-graph") and runs the
+    lookup check on it, raising before any work if the graph is from another lookup; passes the profile's
+    `pagerank_params`; verifies. Scores that fail verification are kept and reported, as `build-graph` keeps an
+    invalid graph. `graph/verify.py` gains `verify_pagerank_profile` (the lookup check as check 2, with messages
+    naming the scores and "Run build-graph, then compute-pagerank"). `compute-pagerank` and `verify-pagerank` in
+    the CLI, both exiting 1 on failure; both drivers exported. The numpy PageRank solver moved into a `conftest`
+    fixture, `numpy_pagerank`, shared by both PageRank test files.
+  - **Tests.** C++ (`score_file_tests`, 20): `summarize_scores` against a sorted copy on spread, repeated and
+    low-bit-only values, the lower median, no positive values, bad values; the metadata round trip, rejections and
+    every `metadata_problem` edge; saved scores equal `float32(n·s)` and the metadata matches the run; every file
+    written; no edges gives zeros and `κ` 0; a failed run writes no scores; mismatched or unconverged results are
+    rejected; an interrupted write leaves no metadata; the reader rejects each broken file; and one broken copy per
+    verifier check. Python (`test_compute_pagerank.py`, 16): the saved scores against an exact numpy solve, `n·α`,
+    `κ`, nonzero and largest `a`; the metadata against the lookup and settings; the reset first; a run that does not
+    converge leaves only its log; bad parameters; no graph; a graph from another lookup; MS MARCO rejected before
+    the reset; `build-graph` clears computed scores; the lookup check; unloadable and broken scores; the settings
+    and `chunks` reach C++; exit codes.
+  - **Deliberate bugs:** 19 in the C++ score code and 8 in the Python driver, verifier and commands, one at a time.
+    24 were caught at first. Three new test changes closed the gaps: a score file one value too long, a test that
+    crashed instead of failing cleanly on a missing example, and the driver forwarding its settings.
+  - **math-en** (`python/.tmp/pagerank/smoke_compute_pagerank.py` on phase 4's graph, 4 GB capped scope, scores in
+    `python/.tmp/pagerank/math-en/pipeline/pagerank/`): valid in 0.5 s (run and save 0.49 s), peak RSS 0.29 GiB.
+    23 iterations, `n·α` 0.738918, 1,397,976 papers with `a > 0` (n minus the uncited, exactly), `κ` 0.1707,
+    largest `a` 736.8. Non-zero `a` quantiles: 10% 0.025, 90% 1.3, 99% 8.8, 99.9% 40.9. The top 15 by `a` are all
+    within the 42 most-cited; 677 of the top 1,000 by `a` are in the top 1,000 by in-degree; log `a` and log
+    in-degree correlate at 0.86 over cited papers.
 
 ---
 

@@ -26,20 +26,7 @@ def fixture_graph(openalex_fixture, tmp_path_factory):
     return p
 
 
-def numpy_pagerank(graph_dir, d: float) -> np.ndarray:
-    """Solves (I - d·S) x = (1 - d)/n with numpy, S following citations and spreading dangling papers' scores."""
-    offsets = np.fromfile(graph_dir / GF.OFFSETS, dtype="<u8", offset=16)
-    sources = np.fromfile(graph_dir / GF.SOURCES, dtype="<u4", offset=16)
-    out = np.fromfile(graph_dir / GF.OUT_DEGREE, dtype="<u4", offset=16).astype(np.float64)
-    n = len(out)
-    S = np.zeros((n, n))
-    cited = np.repeat(np.arange(n), np.diff(offsets).astype(np.int64))
-    S[cited, sources] = 1.0 / out[sources]
-    S[:, out == 0] = 1.0 / n
-    return np.linalg.solve(np.eye(n) - d * S, np.full(n, (1 - d) / n))
-
-
-def test_matches_numpy(fixture_graph):
+def test_matches_numpy(fixture_graph, numpy_pagerank):
     for d in (0.5, 0.85):
         r = startorch_cpp.compute_pagerank(fixture_graph.graph_dir, follow_prob=d, tolerance=1e-14,
                                            max_iterations=500, threads=2)

@@ -20,6 +20,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -368,6 +369,29 @@ def openalex_profile(root: Path) -> Profile:
         pagerank_params=default_pagerank_params(),
         **index_folders(root / "index"),
     )
+
+
+def dense_pagerank(graph_dir: Path, d: float) -> np.ndarray:
+    """Solves (I - d·S) x = (1 - d)/n with numpy, S following citations and spreading dangling papers' scores.
+
+    Reads a small graph's three arrays directly, so it shares no code with the
+    C++ reader. Returns every paper's full score; they add up to 1.
+    """
+    offsets = np.fromfile(graph_dir / "offsets.bin", dtype="<u8", offset=16)
+    sources = np.fromfile(graph_dir / "sources.bin", dtype="<u4", offset=16)
+    out = np.fromfile(graph_dir / "out_degree.bin", dtype="<u4", offset=16).astype(np.float64)
+    n = len(out)
+    S = np.zeros((n, n))
+    cited = np.repeat(np.arange(n), np.diff(offsets).astype(np.int64))
+    S[cited, sources] = 1.0 / out[sources]
+    S[:, out == 0] = 1.0 / n
+    return np.linalg.solve(np.eye(n) - d * S, np.full(n, (1 - d) / n))
+
+
+@pytest.fixture(scope="session")
+def numpy_pagerank():
+    """The function that solves PageRank exactly with numpy on a small graph folder: (graph_dir, d) -> x."""
+    return dense_pagerank
 
 
 @pytest.fixture(scope="session")
